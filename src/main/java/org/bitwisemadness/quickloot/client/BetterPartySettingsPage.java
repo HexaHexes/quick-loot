@@ -2,11 +2,11 @@ package org.bitwisemadness.quickloot.client;
 
 import dev.betterparty.api.v1.client.BetterPartyClientApi;
 import net.minecraft.network.chat.Component;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.ModList;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.ModList;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
 import org.bitwisemadness.quickloot.QuickLoot;
 
 /**
@@ -18,11 +18,12 @@ import org.bitwisemadness.quickloot.QuickLoot;
  * <p>Client-only subscriber; the handler checks {@code isLoaded} before any
  * Better Party type is touched, so on a client without Better Party nothing
  * resolves (the same discipline as {@link LootJournalClientIntegration}).
- * FML routes {@link FMLClientSetupEvent} to the mod bus automatically (the
- * annotation's {@code bus} attribute is deprecated), and registration is
+ * FML routes {@link FMLClientSetupEvent} to the mod bus, which the
+ * annotation's {@code bus} attribute selects explicitly, and registration is
  * just a map insert, so no {@code enqueueWork} is needed.</p>
  */
-@EventBusSubscriber(modid = QuickLoot.MOD_ID, value = Dist.CLIENT)
+@Mod.EventBusSubscriber(modid = QuickLoot.MOD_ID, value = Dist.CLIENT,
+        bus = Mod.EventBusSubscriber.Bus.MOD)
 public final class BetterPartySettingsPage {
 
     private BetterPartySettingsPage() {

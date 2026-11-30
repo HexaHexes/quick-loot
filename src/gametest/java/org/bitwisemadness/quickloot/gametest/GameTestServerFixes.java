@@ -5,10 +5,10 @@ import java.lang.reflect.Field;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.Services;
 import net.minecraft.server.players.GameProfileCache;
-import net.neoforged.bus.api.EventPriority;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
+import net.minecraftforge.event.server.ServerAboutToStartEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
 import org.bitwisemadness.quickloot.QuickLoot;
 
 /**
@@ -28,7 +28,7 @@ import org.bitwisemadness.quickloot.QuickLoot;
  * yields an empty {@code Optional}), so the still-null profile repository
  * underneath is never touched.</p>
  */
-@EventBusSubscriber(modid = QuickLoot.MOD_ID)
+@Mod.EventBusSubscriber(modid = QuickLoot.MOD_ID)
 public final class GameTestServerFixes {
 
     private GameTestServerFixes() {

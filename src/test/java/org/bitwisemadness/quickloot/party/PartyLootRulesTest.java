@@ -36,12 +36,12 @@ class PartyLootRulesTest {
 
     @Test
     void roundRobinWalksTheRotationIndex() {
-        assertEquals(BOB, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 0L).getFirst());
-        assertEquals(CAROL, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 1L).getFirst());
-        assertEquals(DAVE, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 2L).getFirst());
+        assertEquals(BOB, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 0L).get(0));
+        assertEquals(CAROL, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 1L).get(0));
+        assertEquals(DAVE, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 2L).get(0));
         // The counter is unbounded; the index wraps.
-        assertEquals(BOB, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 3L).getFirst());
-        assertEquals(CAROL, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 100L).getFirst());
+        assertEquals(BOB, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 3L).get(0));
+        assertEquals(CAROL, PartyLootRules.recipients(PartyRule.ROUND_ROBIN, PARTY, KILLER, 100L).get(0));
     }
 
     @Test

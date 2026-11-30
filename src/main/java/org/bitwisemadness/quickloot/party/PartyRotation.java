@@ -3,7 +3,6 @@ package org.bitwisemadness.quickloot.party;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.saveddata.SavedData;
@@ -26,7 +25,7 @@ public final class PartyRotation extends SavedData {
      */
     public static long next(MinecraftServer server, UUID partyId) {
         PartyRotation data = server.overworld().getDataStorage()
-                .computeIfAbsent(new Factory<>(PartyRotation::new, PartyRotation::load), DATA_NAME);
+                .computeIfAbsent(PartyRotation::load, PartyRotation::new, DATA_NAME);
         String key = partyId.toString();
         long current = data.counters.getOrDefault(key, 0L);
         data.counters.put(key, current + 1L);
@@ -34,7 +33,7 @@ public final class PartyRotation extends SavedData {
         return current;
     }
 
-    private static PartyRotation load(CompoundTag tag, HolderLookup.Provider registries) {
+    private static PartyRotation load(CompoundTag tag) {
         PartyRotation data = new PartyRotation();
         for (String key : tag.getAllKeys()) {
             data.counters.put(key, tag.getLong(key));
@@ -43,7 +42,7 @@ public final class PartyRotation extends SavedData {
     }
 
     @Override
-    public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+    public CompoundTag save(CompoundTag tag) {
         counters.forEach(tag::putLong);
         return tag;
     }

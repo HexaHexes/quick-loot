@@ -5,8 +5,8 @@ import io.github.lightman314.lightmanscurrency.api.money.coins.data.ChainData;
 import io.github.lightman314.lightmanscurrency.api.money.value.IItemBasedValue;
 import io.github.lightman314.lightmanscurrency.api.money.value.MoneyValue;
 import io.github.lightman314.lightmanscurrency.api.money.value.builtin.CoinValue;
-import io.github.lightman314.lightmanscurrency.common.attachments.WalletHandler;
-import io.github.lightman314.lightmanscurrency.common.attachments.wallet.WalletHelpers;
+import io.github.lightman314.lightmanscurrency.common.capability.wallet.IWalletHandler;
+import io.github.lightman314.lightmanscurrency.common.capability.wallet.WalletCapability;
 import io.github.lightman314.lightmanscurrency.common.items.WalletItem;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,13 +19,13 @@ import net.minecraft.world.item.ItemStack;
  * {@code ModList.isLoaded("lightmanscurrency")} before entering, so none of
  * this can class-load when the mod is absent.
  *
- * <p>The insert funnel is LC's own {@code WalletHandler.PickupCoins} - the
- * same method LC's auto-pickup divert and its {@code giveItemToPlayer}
- * intercept use - so Quick: Loot! deposits behave exactly like a wallet pickup,
- * curios wallets included. Acceptance is checked with LC's own
- * {@code IsAllowedInCoinContainer} gate first: the underlying
- * {@code TryPutItemStack} would happily stuff non-coins into the wallet's
- * slot container.</p>
+ * <p>The insert funnel is LC's own {@code WalletItem.PickupCoin} - the call
+ * LC's auto-pickup divert and its {@code giveItemToPlayer} intercept funnel
+ * through - so Quick: Loot! deposits behave exactly like a wallet pickup,
+ * curios wallets included (the equipped-wallet lookup is curios-aware).
+ * Acceptance is checked with LC's own {@code IsAllowedInCoinContainer} gate
+ * first: the underlying {@code TryPutItemStack} would happily stuff non-coins
+ * into the wallet's slot container.</p>
  *
  * <p>Money is read as a value ({@link MoneyValue#getCoreValue}) rather than
  * by slot contents: {@code WalletItem.PickupCoin} auto-exchanges and re-sorts
@@ -43,12 +43,14 @@ public final class LightmansCurrencyIntegration {
     }
 
     /**
-     * The player's equipped wallet stack (curios-aware), or an empty stack.
-     * Returns the handler's live field reference - identity-stable while the
-     * wallet stays equipped, which is what the observer fingerprints on.
+     * The player's equipped wallet stack (curios-aware), or an empty stack
+     * when no wallet handler is attached. Returns the handler's live field
+     * reference - identity-stable while the wallet stays equipped, which is
+     * what the observer fingerprints on.
      */
     public static ItemStack equippedWallet(ServerPlayer player) {
-        return WalletHandler.get(player).getWallet();
+        IWalletHandler handler = WalletCapability.getWalletHandler(player).resolve().orElse(null);
+        return handler == null ? ItemStack.EMPTY : handler.getWallet();
     }
 
     /**
@@ -61,12 +63,11 @@ public final class LightmansCurrencyIntegration {
         if (!isCoinAllowed(stack)) {
             return stack;
         }
-        WalletHandler handler = WalletHandler.get(player);
-        ItemStack wallet = handler.getWallet();
+        ItemStack wallet = equippedWallet(player);
         if (wallet.isEmpty() || !(wallet.getItem() instanceof WalletItem)) {
             return stack;
         }
-        return handler.PickupCoins(stack);
+        return WalletItem.PickupCoin(wallet, stack);
     }
 
     /** The player's wallet balance as a single core value (0 without a wallet). */
@@ -75,7 +76,7 @@ public final class LightmansCurrencyIntegration {
             return 0L;
         }
         long total = 0L;
-        for (MoneyValue value : WalletHelpers.getWalletMoney(player).allValues()) {
+        for (MoneyValue value : WalletCapability.getWalletMoney(player).allValues()) {
             total += value.getCoreValue();
         }
         return total;
@@ -87,9 +88,9 @@ public final class LightmansCurrencyIntegration {
      * wallet holds coins); an unrecognised chain yields no stacks rather than
      * a wrong toast.
      *
-     * <p>The coin slots are the wallet stack's own data contents - not
-     * {@code WalletHelpers.getWalletContainer}, which is a one-slot container
-     * holding the wallet <em>item</em> for the wallet screen.</p>
+     * <p>The coin slots are the wallet stack's own inventory - not
+     * {@code WalletCapability.getWalletContainer}, which is a one-slot
+     * container holding the wallet <em>item</em> for the wallet screen.</p>
      */
     public static List<ItemStack> coinStacksFor(ServerPlayer player, long delta) {
         if (delta <= 0) {
@@ -99,7 +100,7 @@ public final class LightmansCurrencyIntegration {
         if (wallet.isEmpty() || !(wallet.getItem() instanceof WalletItem)) {
             return List.of();
         }
-        Container contents = WalletItem.getDataWrapper(wallet).getContents();
+        Container contents = WalletItem.getWalletInventory(wallet);
         for (int slot = 0; slot < contents.getContainerSize(); slot++) {
             ItemStack present = contents.getItem(slot);
             if (present.isEmpty()) {

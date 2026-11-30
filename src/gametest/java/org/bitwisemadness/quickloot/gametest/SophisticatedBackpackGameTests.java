@@ -1,6 +1,6 @@
 package org.bitwisemadness.quickloot.gametest;
 
-import io.github.lightman314.lightmanscurrency.common.attachments.WalletHandler;
+import io.github.lightman314.lightmanscurrency.common.capability.wallet.WalletCapability;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -10,12 +10,11 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.neoforged.neoforge.gametest.GameTestHolder;
-import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.minecraftforge.gametest.GameTestHolder;
+import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import net.p3pp3rf1y.sophisticatedbackpacks.backpack.wrapper.BackpackWrapper;
 import net.p3pp3rf1y.sophisticatedbackpacks.backpack.wrapper.IBackpackWrapper;
 import net.p3pp3rf1y.sophisticatedbackpacks.init.ModItems;
-import net.p3pp3rf1y.sophisticatedcore.init.ModCoreDataComponents;
 import net.p3pp3rf1y.sophisticatedcore.upgrades.IPickupResponseUpgrade;
 import net.p3pp3rf1y.sophisticatedcore.upgrades.magnet.MagnetUpgradeWrapper;
 import net.p3pp3rf1y.sophisticatedcore.upgrades.pickup.PickupUpgradeWrapper;
@@ -69,7 +68,7 @@ public final class SophisticatedBackpackGameTests {
         ServerPlayer player = TestSupport.join(helper, "pickup-filter");
         carryBackpack(player, ModItems.PICKUP_UPGRADE.get());
 
-        IBackpackWrapper wrapper = BackpackWrapper.fromStack(player.getInventory().items.get(0));
+        IBackpackWrapper wrapper = new BackpackWrapper(player.getInventory().items.get(0));
         List<PickupUpgradeWrapper> upgrades = wrapper.getUpgradeHandler()
                 .getWrappersThatImplement(PickupUpgradeWrapper.class);
         TestSupport.check(!upgrades.isEmpty(), "fixture: the pickup upgrade must be installed");
@@ -116,13 +115,13 @@ public final class SophisticatedBackpackGameTests {
         ServerPlayer player = TestSupport.join(helper, "magnet-off");
         carryBackpack(player, ModItems.MAGNET_UPGRADE.get());
 
-        IBackpackWrapper wrapper = BackpackWrapper.fromStack(player.getInventory().items.get(0));
+        IBackpackWrapper wrapper = new BackpackWrapper(player.getInventory().items.get(0));
         List<MagnetUpgradeWrapper> magnets = wrapper.getUpgradeHandler()
                 .getWrappersThatImplement(MagnetUpgradeWrapper.class);
         TestSupport.check(!magnets.isEmpty(), "fixture: the magnet upgrade must be installed");
         magnets.get(0).setPickupItems(false);
         wrapper.getUpgradeHandler().saveInventory();
-        TestSupport.check(!BackpackWrapper.fromStack(player.getInventory().items.get(0))
+        TestSupport.check(!new BackpackWrapper(player.getInventory().items.get(0))
                         .getUpgradeHandler().getWrappersThatImplement(MagnetUpgradeWrapper.class)
                         .get(0).shouldPickupItems(),
                 "fixture: the toggle must persist as off");
@@ -163,7 +162,7 @@ public final class SophisticatedBackpackGameTests {
     public static void walletBeatsThePickupChain(GameTestHelper helper) {
         ServerPlayer player = TestSupport.join(helper, "wallet-first");
         carryBackpack(player, ModItems.PICKUP_UPGRADE.get());
-        WalletHandler.get(player).setWallet(new ItemStack(lcWallet()));
+        WalletCapability.lazyGetWalletHandler(player).setWallet(new ItemStack(lcWallet()));
         long before = LightmansCurrencyIntegration.walletTotal(player);
 
         var inserted = new ArrayList<ItemStack>();
@@ -182,15 +181,15 @@ public final class SophisticatedBackpackGameTests {
      * Installs an upgrade into a fresh backpack and carries it in the player's
      * first slot; {@code null} carries a plain backpack for the presence gate.
      *
-     * <p>The storage/contents UUID matters: without it SB's
-     * {@code getUpgradeHandler()} hands out a no-op handler whose upgrades can
-     * never claim anything (real backpacks always carry the component), so the
-     * fixture assigns one exactly like an obtained backpack has.</p>
+     * <p>The contents UUID matters: without it SB's {@code getUpgradeHandler()}
+     * hands out a no-op handler whose upgrades can never claim anything (an
+     * obtained backpack always carries one), so the fixture assigns one the
+     * same way SB itself does.</p>
      */
     private static void carryBackpack(ServerPlayer player, Item upgrade) {
         ItemStack stack = new ItemStack(ModItems.BACKPACK.get());
-        stack.set(ModCoreDataComponents.STORAGE_UUID, UUID.randomUUID());
-        IBackpackWrapper wrapper = BackpackWrapper.fromStack(stack);
+        IBackpackWrapper wrapper = new BackpackWrapper(stack);
+        wrapper.setContentsUuid(UUID.randomUUID());
         if (upgrade != null) {
             var handler = wrapper.getUpgradeHandler();
             if (handler.getSlots() == 0) {
@@ -201,7 +200,7 @@ public final class SophisticatedBackpackGameTests {
         }
         player.getInventory().items.set(0, stack);
         if (upgrade != null) {
-            TestSupport.check(!BackpackWrapper.fromStack(player.getInventory().items.get(0))
+            TestSupport.check(!new BackpackWrapper(player.getInventory().items.get(0))
                             .getUpgradeHandler()
                             .getWrappersThatImplement(IPickupResponseUpgrade.class).isEmpty(),
                     "fixture: the upgrade must persist on the carried stack");
@@ -209,16 +208,16 @@ public final class SophisticatedBackpackGameTests {
     }
 
     private static PickupUpgradeWrapper pickupUpgrade(ServerPlayer player) {
-        List<PickupUpgradeWrapper> upgrades = BackpackWrapper
-                .fromStack(player.getInventory().items.get(0))
-                .getUpgradeHandler()
-                .getWrappersThatImplement(PickupUpgradeWrapper.class);
+        List<PickupUpgradeWrapper> upgrades =
+                new BackpackWrapper(player.getInventory().items.get(0))
+                        .getUpgradeHandler()
+                        .getWrappersThatImplement(PickupUpgradeWrapper.class);
         TestSupport.check(!upgrades.isEmpty(), "fixture: the pickup upgrade must be installed");
         return upgrades.get(0);
     }
 
     private static int countInBackpack(ServerPlayer player, Item item) {
-        IBackpackWrapper wrapper = BackpackWrapper.fromStack(player.getInventory().items.get(0));
+        IBackpackWrapper wrapper = new BackpackWrapper(player.getInventory().items.get(0));
         return sumItem(wrapper.getInventoryHandler(), item);
     }
 

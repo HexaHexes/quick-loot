@@ -2,8 +2,8 @@ package org.bitwisemadness.quickloot.client;
 
 import dev.obscuria.lootjournal.LootJournalHelper;
 import java.util.List;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 
 /**
@@ -29,9 +29,15 @@ public final class LootJournalClientIntegration {
      * collecting an {@code ExperienceOrb} would show. Since Quick: Loot! awards
      * experience directly (no orb entity exists), no vanilla packet can
      * produce this notification for us.
+     *
+     * <p>The client player is read here rather than passed in: this class is
+     * the one place on the mod's side that may reference {@code Minecraft},
+     * and it is only ever loaded when the payload actually arrives (client
+     * side, Loot Journal present).</p>
      */
-    public static void notifyInserted(Player player, List<ItemStack> stacks, int xp) {
-        if (!(player instanceof AbstractClientPlayer client)) {
+    public static void notifyInserted(List<ItemStack> stacks, int xp) {
+        AbstractClientPlayer client = Minecraft.getInstance().player;
+        if (client == null) {
             return;
         }
         for (ItemStack stack : stacks) {

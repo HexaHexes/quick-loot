@@ -1,7 +1,9 @@
 # Mod metadata file. Values written in dollar-brace form are replaced at build
 # time from gradle.properties (see generateModMetadata in build.gradle), so mod
 # identity is edited in one place only.
-# See https://docs.neoforged.net/docs/concepts/modfiles/ for the full schema.
+# Schema: https://mcforge.readthedocs.io/en/1.20.1/gettingstarted/metadata/
+# (Forge reads [[dependencies.<modid>]] as mandatory/versionRange/ordering/side
+# and [modproperties.<modid>] for extra mod properties.)
 
 modLoader = "javafml"
 loaderVersion = "${loader_version_range}"
@@ -20,15 +22,15 @@ description = '''${mod_description}'''
 configuredBackground = "minecraft:textures/block/stone.png"
 
 [[dependencies.${mod_id}]]
-modId = "neoforge"
-type = "required"
-versionRange = "[${neo_version},)"
+modId = "forge"
+mandatory = true
+versionRange = "${forge_version_range}"
 ordering = "NONE"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "minecraft"
-type = "required"
+mandatory = true
 versionRange = "${minecraft_version_range}"
 ordering = "NONE"
 side = "BOTH"
@@ -36,45 +38,47 @@ side = "BOTH"
 # Optional integrations. Each is gated behind ModList.isLoaded in exactly one
 # integration class (Sophisticated Backpacks on the server, Loot Journal on the
 # client, Lightman's Currency on the server, party adapters server-side), so
-# none of them can class-load when the dependency is absent.
+# none of them can class-load when the dependency is absent. Ranges are floors
+# and match the 1.20.1 builds this line pins in build.gradle; Forge only
+# enforces them for mandatory dependencies.
 [[dependencies.${mod_id}]]
 modId = "sophisticatedbackpacks"
-type = "optional"
+mandatory = false
 versionRange = "[3.26,)"
 ordering = "AFTER"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "loot_journal"
-type = "optional"
+mandatory = false
 versionRange = "[6.2,)"
 ordering = "AFTER"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "better_party"
-type = "optional"
+mandatory = false
 versionRange = "[1.1,)"
 ordering = "AFTER"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "ftbteams"
-type = "optional"
-versionRange = "[2101.1,)"
+mandatory = false
+versionRange = "[2001.3,)"
 ordering = "AFTER"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "openpartiesandclaims"
-type = "optional"
+mandatory = false
 versionRange = "[0.30,)"
 ordering = "AFTER"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "lightmanscurrency"
-type = "optional"
-versionRange = "[1.21-2.3.0.6,)"
+mandatory = false
+versionRange = "[1.20.1-2.3.0.6,)"
 ordering = "AFTER"
 side = "BOTH"

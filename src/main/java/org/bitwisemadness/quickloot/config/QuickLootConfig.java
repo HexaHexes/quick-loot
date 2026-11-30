@@ -1,6 +1,6 @@
 package org.bitwisemadness.quickloot.config;
 
-import net.neoforged.neoforge.common.ModConfigSpec;
+import net.minecraftforge.common.ForgeConfigSpec;
 import org.bitwisemadness.quickloot.party.PartyAmount;
 import org.bitwisemadness.quickloot.party.PartyRule;
 import org.bitwisemadness.quickloot.party.PartySource;
@@ -14,10 +14,10 @@ import org.bitwisemadness.quickloot.party.PartySource;
 public final class QuickLootConfig {
 
     public static final Server SERVER;
-    public static final ModConfigSpec SERVER_SPEC;
+    public static final ForgeConfigSpec SERVER_SPEC;
 
     static {
-        ModConfigSpec.Builder serverBuilder = new ModConfigSpec.Builder();
+        ForgeConfigSpec.Builder serverBuilder = new ForgeConfigSpec.Builder();
         SERVER = new Server(serverBuilder);
         SERVER_SPEC = serverBuilder.build();
     }
@@ -28,22 +28,22 @@ public final class QuickLootConfig {
     /** SERVER: gameplay-authoritative values; clients cannot influence them. */
     public static final class Server {
 
-        public final ModConfigSpec.BooleanValue enabled;
-        public final ModConfigSpec.BooleanValue mobDrops;
-        public final ModConfigSpec.BooleanValue blockDrops;
-        public final ModConfigSpec.BooleanValue mobExperience;
-        public final ModConfigSpec.BooleanValue blockExperience;
-        public final ModConfigSpec.BooleanValue lightmansCoins;
-        public final ModConfigSpec.BooleanValue corpseHarvest;
-        public final ModConfigSpec.BooleanValue useBackpacks;
-        public final ModConfigSpec.BooleanValue coinsToWallet;
-        public final ModConfigSpec.BooleanValue lootJournalNotify;
-        public final ModConfigSpec.BooleanValue partyEnabled;
-        public final ModConfigSpec.EnumValue<PartySource> partySource;
-        public final ModConfigSpec.EnumValue<PartyRule> partyLootRule;
-        public final ModConfigSpec.EnumValue<PartyAmount> partyLootAmount;
+        public final ForgeConfigSpec.BooleanValue enabled;
+        public final ForgeConfigSpec.BooleanValue mobDrops;
+        public final ForgeConfigSpec.BooleanValue blockDrops;
+        public final ForgeConfigSpec.BooleanValue mobExperience;
+        public final ForgeConfigSpec.BooleanValue blockExperience;
+        public final ForgeConfigSpec.BooleanValue lightmansCoins;
+        public final ForgeConfigSpec.BooleanValue corpseHarvest;
+        public final ForgeConfigSpec.BooleanValue useBackpacks;
+        public final ForgeConfigSpec.BooleanValue coinsToWallet;
+        public final ForgeConfigSpec.BooleanValue lootJournalNotify;
+        public final ForgeConfigSpec.BooleanValue partyEnabled;
+        public final ForgeConfigSpec.EnumValue<PartySource> partySource;
+        public final ForgeConfigSpec.EnumValue<PartyRule> partyLootRule;
+        public final ForgeConfigSpec.EnumValue<PartyAmount> partyLootAmount;
 
-        private Server(ModConfigSpec.Builder builder) {
+        private Server(ForgeConfigSpec.Builder builder) {
             builder.push("drops");
             enabled = builder.comment(
                     "Master switch for all Quick: Loot! behaviour.")

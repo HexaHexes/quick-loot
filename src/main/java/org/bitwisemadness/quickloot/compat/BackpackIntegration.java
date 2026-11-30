@@ -37,8 +37,10 @@ public final class BackpackIntegration {
      * provider order and returns what none of them claimed. Mirrors Sophisticated
      * Backpacks' own pickup consumer: the wrapper comes from
      * {@code BackpackLinkedStorageResolver.resolveForGlobalUpgradeProcessing}
-     * (a bare {@code fromStack} wrap gives the upgrade wrappers a no-op storage,
-     * so nothing would ever claim), the player flag is {@code false} (a silent real insert; SB's own pickup passes its flavour flag for sounds and stats), and
+     * (a bare {@code new BackpackWrapper(stack)} wrap gives the upgrade
+     * wrappers a no-op storage, so nothing would ever claim), the player flag
+     * is {@code false} (a silent real insert; SB's own pickup passes its
+     * flavour flag for sounds and stats), and
      * the worn-only nerf config is honoured the same way
      * {@code CommonEventHandler.onItemPickup} honours it. Silent by design:
      * the feedback is the Loot Journal toast, not a pickup sound (the no-player
@@ -64,11 +66,11 @@ public final class BackpackIntegration {
     public static boolean contains(ServerPlayer player, ItemStack stack) {
         boolean[] found = {false};
         PlayerInventoryProvider.get().runOnBackpacks(player, (backpack, inventory, slotName, slot) -> {
-            IBackpackWrapper wrapper = BackpackWrapper.fromStack(backpack);
+            IBackpackWrapper wrapper = new BackpackWrapper(backpack);
             var handler = wrapper.getInventoryHandler();
             for (int i = 0; i < handler.getSlots() && !found[0]; i++) {
                 ItemStack present = handler.getStackInSlot(i);
-                found[0] = !present.isEmpty() && ItemStack.isSameItemSameComponents(present, stack);
+                found[0] = !present.isEmpty() && ItemStack.isSameItemSameTags(present, stack);
             }
             return found[0];
         });
