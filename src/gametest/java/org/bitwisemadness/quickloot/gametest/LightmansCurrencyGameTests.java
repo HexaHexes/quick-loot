@@ -2,7 +2,7 @@ package org.bitwisemadness.quickloot.gametest;
 
 import io.github.lightman314.lightmanscurrency.api.money.coins.CoinAPI;
 import io.github.lightman314.lightmanscurrency.api.money.coins.data.ChainData;
-import io.github.lightman314.lightmanscurrency.common.attachments.WalletHandler;
+import io.github.lightman314.lightmanscurrency.common.capability.wallet.WalletCapability;
 import io.github.lightman314.lightmanscurrency.common.core.ModItems;
 import io.github.lightman314.lightmanscurrency.common.items.WalletItem;
 import java.util.ArrayList;
@@ -15,14 +15,11 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.entity.living.LivingDropsEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
-import net.neoforged.neoforge.gametest.GameTestHolder;
-import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.minecraftforge.event.entity.living.LivingDropsEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.gametest.GameTestHolder;
+import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import org.bitwisemadness.quickloot.QuickLoot;
 import org.bitwisemadness.quickloot.compat.LightmansCurrencyIntegration;
 import org.bitwisemadness.quickloot.config.QuickLootConfig;
@@ -60,7 +57,7 @@ public final class LightmansCurrencyGameTests {
         ServerPlayer player = TestSupport.join(helper, "wallet-router");
         var config = QuickLootConfig.SERVER;
         TestSupport.check(config.coinsToWallet.get(), "the test assumes coinsToWallet default on");
-        WalletHandler.get(player).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
+        WalletCapability.lazyGetWalletHandler(player).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
         TestSupport.check(!LightmansCurrencyIntegration.equippedWallet(player).isEmpty(),
                 "the wallet must be equipped");
 
@@ -113,7 +110,7 @@ public final class LightmansCurrencyGameTests {
             TestSupport.check(LightmansCurrencyIntegration.walletTotal(player) == 0,
                     "no wallet means no balance");
 
-            WalletHandler.get(player).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
+            WalletCapability.lazyGetWalletHandler(player).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
             config.coinsToWallet.set(false);
             var toggled = new ItemStack(ModItems.COIN_COPPER.get(), 6);
             var toggledInserted = new ArrayList<ItemStack>();
@@ -151,7 +148,7 @@ public final class LightmansCurrencyGameTests {
 
             var loaded = new ItemStack(ModItems.WALLET_LEATHER.get());
             WalletItem.PickupCoin(loaded, new ItemStack(ModItems.COIN_COPPER.get(), 9));
-            WalletHandler.get(player).setWallet(loaded);
+            WalletCapability.lazyGetWalletHandler(player).setWallet(loaded);
             TestSupport.check(WalletCoinObserver.capture(player).isEmpty(),
                     "equipping a pre-loaded wallet must re-baseline silently, never toast a phantom gain");
 
@@ -177,7 +174,7 @@ public final class LightmansCurrencyGameTests {
             var tickInsert = new ItemStack(ModItems.COIN_COPPER.get(), 6);
             long tickDelta = valueOf(tickInsert);
             DropInserter.insert(player, tickInsert, new ArrayList<>());
-            NeoForge.EVENT_BUS.post(new ServerTickEvent.Post(() -> true, server));
+            TestSupport.endServerTick(server);
             List<InsertedPayload> toasts = TestSupport.drainInserted(player);
             TestSupport.check(toasts.size() == 1, "exactly one toast packet per wallet insert");
             TestSupport.check(valueOf(toasts.get(0).stacks()) == tickDelta,
@@ -186,7 +183,7 @@ public final class LightmansCurrencyGameTests {
             // Gated inserts are never back-logged once toasts come back on.
             config.lootJournalNotify.set(false);
             DropInserter.insert(player, new ItemStack(ModItems.COIN_COPPER.get(), 7), new ArrayList<>());
-            NeoForge.EVENT_BUS.post(new ServerTickEvent.Post(() -> true, server));
+            TestSupport.endServerTick(server);
             TestSupport.check(TestSupport.drainInserted(player).isEmpty(),
                     "no toast may be sent while toasts are gated off");
             config.lootJournalNotify.set(true);
@@ -216,20 +213,20 @@ public final class LightmansCurrencyGameTests {
     @GameTest(template = "empty")
     public static void deathSpawnedCoinsReachTheWallet(GameTestHelper helper) {
         ServerPlayer killer = TestSupport.join(helper, "coin-killer");
-        WalletHandler.get(killer).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
+        WalletCapability.lazyGetWalletHandler(killer).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
         TestSupport.drainInserted(killer);
         TestSupport.check(WalletCoinObserver.capture(killer).isEmpty(),
                 "first sight only records a baseline");
         long before = LightmansCurrencyIntegration.walletTotal(killer);
         long coinValue = valueOf(new ItemStack(ModItems.COIN_COPPER.get(), 3));
 
-        var victim = helper.makeMockPlayer(GameType.CREATIVE);
+        var victim = helper.makeMockPlayer();
         var level = helper.getLevel();
         var coin = new ItemEntity(level, 0.5, 1.0, 0.5, new ItemStack(ModItems.COIN_COPPER.get(), 3));
         TestSupport.check(level.addFreshEntity(coin), "fixture: the coin entity must spawn");
 
         var event = new LivingDropsEvent(victim, level.damageSources().playerAttack(killer),
-                new ArrayList<>(), true);
+                new ArrayList<>(), 0, true);
         DropEvents.handleLivingDrops(event, null);
 
         TestSupport.check(!event.isCanceled(), "never canceled");
@@ -243,7 +240,7 @@ public final class LightmansCurrencyGameTests {
 
         // The observer owns wallet toasts and sends them on the tick path.
         var server = helper.getLevel().getServer();
-        NeoForge.EVENT_BUS.post(new ServerTickEvent.Post(() -> true, server));
+        TestSupport.endServerTick(server);
         List<InsertedPayload> toasts = TestSupport.drainInserted(killer);
         TestSupport.check(toasts.size() == 1, "exactly one toast for the insert");
         TestSupport.check(valueOf(toasts.get(0).stacks()) == coinValue,
@@ -257,13 +254,13 @@ public final class LightmansCurrencyGameTests {
         ServerPlayer killer = TestSupport.join(helper, "coin-gates");
         var config = QuickLootConfig.SERVER;
         boolean wasEnabled = config.enabled.get();
-        var victim = helper.makeMockPlayer(GameType.CREATIVE);
+        var victim = helper.makeMockPlayer();
         var level = helper.getLevel();
         var coin = new ItemEntity(level, 0.5, 1.0, 0.5, new ItemStack(ModItems.COIN_COPPER.get(), 3));
         TestSupport.check(level.addFreshEntity(coin), "fixture: the coin entity must spawn");
         var drops = new ArrayList<ItemEntity>();
         drops.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND)));
-        var event = new LivingDropsEvent(victim, level.damageSources().playerAttack(killer), drops, true);
+        var event = new LivingDropsEvent(victim, level.damageSources().playerAttack(killer), drops, 0, true);
         try {
             config.enabled.set(false);
             DropEvents.handleLivingDrops(event, null);
@@ -286,10 +283,10 @@ public final class LightmansCurrencyGameTests {
     @GameTest(template = "empty")
     public static void olderCoinsAreLeftAlone(GameTestHelper helper) {
         ServerPlayer killer = TestSupport.join(helper, "coin-stale");
-        WalletHandler.get(killer).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
+        WalletCapability.lazyGetWalletHandler(killer).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
         long before = LightmansCurrencyIntegration.walletTotal(killer);
 
-        var victim = helper.makeMockPlayer(GameType.CREATIVE);
+        var victim = helper.makeMockPlayer();
         var level = helper.getLevel();
         var coin = new ItemEntity(level, 0.5, 1.0, 0.5, new ItemStack(ModItems.COIN_COPPER.get(), 3));
         TestSupport.check(level.addFreshEntity(coin), "fixture: the coin entity must spawn");
@@ -297,7 +294,7 @@ public final class LightmansCurrencyGameTests {
         TestSupport.check(coin.getAge() > 0, "fixture: the coin must be older than this kill");
 
         var event = new LivingDropsEvent(victim, level.damageSources().playerAttack(killer),
-                new ArrayList<>(), true);
+                new ArrayList<>(), 0, true);
         try {
             DropEvents.handleLivingDrops(event, null);
 
@@ -321,18 +318,18 @@ public final class LightmansCurrencyGameTests {
     @GameTest(template = "empty")
     public static void lightmansCoinsOffLeaveDeathCoins(GameTestHelper helper) {
         ServerPlayer killer = TestSupport.join(helper, "coin-off");
-        WalletHandler.get(killer).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
+        WalletCapability.lazyGetWalletHandler(killer).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
         long before = LightmansCurrencyIntegration.walletTotal(killer);
         var config = QuickLootConfig.SERVER;
         boolean wasCoins = config.lightmansCoins.get();
-        var victim = helper.makeMockPlayer(GameType.CREATIVE);
+        var victim = helper.makeMockPlayer();
         var level = helper.getLevel();
         var coin = new ItemEntity(level, 0.5, 1.0, 0.5, new ItemStack(ModItems.COIN_COPPER.get(), 3));
         TestSupport.check(level.addFreshEntity(coin), "fixture: the coin entity must spawn");
         var drops = new ArrayList<ItemEntity>();
         drops.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND)));
         var event = new LivingDropsEvent(
-                victim, level.damageSources().playerAttack(killer), drops, true);
+                victim, level.damageSources().playerAttack(killer), drops, 0, true);
         try {
             config.lightmansCoins.set(false);
 

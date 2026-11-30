@@ -6,11 +6,11 @@ import java.util.Map;
 import java.util.UUID;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.ModList;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.ModList;
+import net.minecraftforge.fml.common.Mod;
 import org.bitwisemadness.quickloot.QuickLoot;
 import org.bitwisemadness.quickloot.compat.LightmansCurrencyIntegration;
 import org.bitwisemadness.quickloot.config.QuickLootConfig;
@@ -41,7 +41,7 @@ import org.bitwisemadness.quickloot.net.InsertNotifier;
  * <p>Inactive entirely without Lightman's Currency: every entry point checks
  * {@code isLoaded} before any LC type can resolve.</p>
  */
-@EventBusSubscriber(modid = QuickLoot.MOD_ID)
+@Mod.EventBusSubscriber(modid = QuickLoot.MOD_ID)
 public final class WalletCoinObserver {
 
     /** Per-player baselines: the wallet identity and value last seen. */
@@ -54,7 +54,10 @@ public final class WalletCoinObserver {
     }
 
     @SubscribeEvent
-    public static void onServerTick(ServerTickEvent.Post event) {
+    public static void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) {
+            return;
+        }
         if (!QuickLootConfig.SERVER.enabled.get() || !QuickLootConfig.SERVER.lootJournalNotify.get()) {
             // Gated: drop baselines so re-enabling starts fresh instead of
             // toasting everything inserted while the switch was off.

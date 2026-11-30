@@ -15,7 +15,7 @@ import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -30,14 +30,13 @@ import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.entity.living.LivingDropsEvent;
-import net.neoforged.neoforge.event.entity.living.LivingExperienceDropEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
-import net.neoforged.neoforge.event.level.BlockDropsEvent;
-import net.neoforged.neoforge.gametest.GameTestHolder;
-import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
-import net.neoforged.neoforge.network.connection.ConnectionType;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.entity.living.LivingDropsEvent;
+import net.minecraftforge.event.entity.living.LivingExperienceDropEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.gametest.GameTestHolder;
+import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import org.bitwisemadness.quickloot.QuickLoot;
 import org.bitwisemadness.quickloot.config.QuickLootConfig;
 import org.bitwisemadness.quickloot.loot.DropEvents;
@@ -53,10 +52,11 @@ import org.bitwisemadness.quickloot.party.PartySource;
 import org.bitwisemadness.quickloot.party.ResolvedParty;
 
 /**
- * GameTests for the drop pipeline: real block breaks through the event bus,
- * constructed drop/XP events through the GameTest seams, party distribution
- * with a fabricated membership source, the notification payload, and the
- * staged party adapters.
+ * GameTests for the drop pipeline: real block breaks whose products are
+ * claimed as they join the world (Forge's orb-scoop path), constructed kill
+ * events through the GameTest seams, party distribution with a fabricated
+ * membership source, the notification payload, and the staged party
+ * adapters.
  *
  * <p>Every test runs synchronously inside one method invocation on the server
  * thread, so config flips and gamerule changes are atomic here - each test
@@ -98,6 +98,12 @@ public final class QuickLootGameTests {
                 "no drop item entity may remain");
         TestSupport.check(TestSupport.entitiesNear(helper, ExperienceOrb.class).isEmpty(),
                 "no experience orb may spawn");
+
+        // The break's Loot Journal toast waits for the tick-end flush.
+        TestSupport.endServerTick(helper.getLevel().getServer());
+        List<InsertedPayload> toasts = TestSupport.drainInserted(miner);
+        TestSupport.check(toasts.size() == 1, "exactly one toast packet per break flush");
+        TestSupport.check(toasts.get(0).xp() > 0, "the toast must carry the mining experience");
         helper.succeed();
     }
 
@@ -153,7 +159,7 @@ public final class QuickLootGameTests {
             config.mobDrops.set(true);
             config.corpseHarvest.set(true);
 
-            NeoForge.EVENT_BUS.post(new PlayerInteractEvent.EntityInteract(
+            MinecraftForge.EVENT_BUS.post(new PlayerInteractEvent.EntityInteract(
                     harvester, InteractionHand.MAIN_HAND, corpse));
             level.addFreshEntity(new ItemEntity(level, corpse.getX(), corpse.getY(), corpse.getZ(),
                     new ItemStack(Items.IRON_INGOT, 3)));
@@ -163,7 +169,7 @@ public final class QuickLootGameTests {
                     "the absorbed item must never join the world");
 
             config.corpseHarvest.set(false);
-            NeoForge.EVENT_BUS.post(new PlayerInteractEvent.EntityInteract(
+            MinecraftForge.EVENT_BUS.post(new PlayerInteractEvent.EntityInteract(
                     harvester, InteractionHand.MAIN_HAND, corpse));
             level.addFreshEntity(new ItemEntity(level, corpse.getX(), corpse.getY(), corpse.getZ(),
                     new ItemStack(Items.GOLD_INGOT, 2)));
@@ -174,7 +180,7 @@ public final class QuickLootGameTests {
 
             config.corpseHarvest.set(true);
             config.mobDrops.set(false);
-            NeoForge.EVENT_BUS.post(new PlayerInteractEvent.EntityInteract(
+            MinecraftForge.EVENT_BUS.post(new PlayerInteractEvent.EntityInteract(
                     harvester, InteractionHand.MAIN_HAND, corpse));
             level.addFreshEntity(new ItemEntity(level, corpse.getX(), corpse.getY(), corpse.getZ(),
                     new ItemStack(Items.COBBLESTONE, 4)));
@@ -192,10 +198,13 @@ public final class QuickLootGameTests {
 
     /**
      * Block experience mirrors the gates {@code popExperience} applies
-     * downstream of the event: with {@code doTileDrops} off or during a block
-     * snapshot restore nothing may be awarded (and the event amount stays
-     * untouched); with both gates on the amount is zeroed and the breaker is
-     * awarded directly. The event is never canceled in any phase.
+     * downstream of the break: with {@code doTileDrops} off or during a block
+     * snapshot restore the pending break records no experience claim, so the
+     * orb vanilla would spawn joins the world untouched and nothing is
+     * awarded; with both gates on the orb is claimed the moment it joins -
+     * canceled, never left in the world - and the breaker is awarded its
+     * value directly. The break event itself is never mutated or canceled in
+     * any phase.
      */
     @GameTest(template = "empty")
     public static void blockXpMirrorsVanillaGates(GameTestHelper helper) {
@@ -203,39 +212,49 @@ public final class QuickLootGameTests {
         var level = helper.getLevel();
         var server = level.getServer();
         BlockPos abs = helper.absolutePos(BlockPos.ZERO);
+        var config = QuickLootConfig.SERVER;
         var rules = level.getGameRules();
         boolean wasDrops = rules.getBoolean(GameRules.RULE_DOBLOCKDROPS);
+        boolean wasXp = config.blockExperience.get();
         boolean wasSnapshot = level.restoringBlockSnapshots;
+        int orbs = 0;
         try {
+            config.blockExperience.set(true);
+
             rules.getRule(GameRules.RULE_DOBLOCKDROPS).set(false, server);
-            var gatedByRule = blockEvent(level, abs, breaker, 11);
-            DropEvents.handleBlockDrops(gatedByRule);
+            var gatedByRule = blockEvent(level, abs, breaker);
+            DropEvents.handleBlockBreak(gatedByRule);
             TestSupport.check(!gatedByRule.isCanceled(), "never canceled");
-            TestSupport.check(gatedByRule.getDroppedExperience() == 11,
-                    "doTileDrops off: the amount must stay for vanilla to consume");
+            level.addFreshEntity(orbAt(level, abs, 11));
+            orbs++;
+            TestSupport.check(TestSupport.entitiesNear(helper, ExperienceOrb.class).size() == orbs,
+                    "doTileDrops off: vanilla's orb must join the world untouched");
             TestSupport.check(breaker.totalExperience == 0, "doTileDrops off: no direct award");
-            TestSupport.check(gatedByRule.getDrops().isEmpty(),
-                    "the fabricated items still absorb - the vanilla list would be empty here");
             rules.getRule(GameRules.RULE_DOBLOCKDROPS).set(true, server);
+            TestSupport.endServerTick(server);
 
             level.restoringBlockSnapshots = true;
-            var gatedBySnapshot = blockEvent(level, abs, breaker, 11);
-            DropEvents.handleBlockDrops(gatedBySnapshot);
+            var gatedBySnapshot = blockEvent(level, abs, breaker);
+            DropEvents.handleBlockBreak(gatedBySnapshot);
             TestSupport.check(!gatedBySnapshot.isCanceled(), "never canceled");
-            TestSupport.check(gatedBySnapshot.getDroppedExperience() == 11,
-                    "snapshot restore: the amount must stay untouched");
+            level.addFreshEntity(orbAt(level, abs, 11));
+            orbs++;
+            TestSupport.check(TestSupport.entitiesNear(helper, ExperienceOrb.class).size() == orbs,
+                    "snapshot restore: vanilla's orb must join the world untouched");
             TestSupport.check(breaker.totalExperience == 0, "snapshot restore: no direct award");
             level.restoringBlockSnapshots = false;
+            TestSupport.endServerTick(server);
 
-            var open = blockEvent(level, abs, breaker, 11);
-            DropEvents.handleBlockDrops(open);
+            var open = blockEvent(level, abs, breaker);
+            DropEvents.handleBlockBreak(open);
             TestSupport.check(!open.isCanceled(), "never canceled");
-            TestSupport.check(open.getDroppedExperience() == 0,
-                    "gates on: zeroed so popExperience becomes a no-op");
+            level.addFreshEntity(orbAt(level, abs, 11));
+            TestSupport.check(TestSupport.entitiesNear(helper, ExperienceOrb.class).size() == orbs,
+                    "gates on: the orb must be claimed, never left in the world");
             TestSupport.check(breaker.totalExperience == 11, "gates on: awarded directly to the breaker");
-            TestSupport.check(open.getDrops().isEmpty(), "the drop must be absorbed");
         } finally {
             rules.getRule(GameRules.RULE_DOBLOCKDROPS).set(wasDrops, server);
+            config.blockExperience.set(wasXp);
             level.restoringBlockSnapshots = wasSnapshot;
         }
         helper.succeed();
@@ -243,14 +262,16 @@ public final class QuickLootGameTests {
 
     /**
      * The block item and block experience switches are independent axes too
-     * (issue #13): drops off with XP on awards directly while the list stays
-     * for vanilla, drops on with XP off absorbs while the amount stays, and
-     * both off leaves the event alone.
+     * (issue #13): drops off with XP on claims the orb while the item joins
+     * the world, drops on with XP off inserts the item while the orb joins
+     * the world, and both off leaves every product alone. Each phase flushes
+     * its pending break first, so no phase's claim can reach into the next.
      */
     @GameTest(template = "empty")
     public static void blockDropAndXpKeysAreIndependent(GameTestHelper helper) {
         ServerPlayer breaker = TestSupport.join(helper, "xp-blk-keys");
         var level = helper.getLevel();
+        var server = level.getServer();
         BlockPos abs = helper.absolutePos(BlockPos.ZERO);
         var config = QuickLootConfig.SERVER;
         boolean wasDrops = config.blockDrops.get();
@@ -258,36 +279,46 @@ public final class QuickLootGameTests {
         try {
             config.blockDrops.set(false);
             config.blockExperience.set(true);
-            var xpFirst = blockEvent(level, abs, breaker, 11);
-            DropEvents.handleBlockDrops(xpFirst);
-            TestSupport.check(!xpFirst.isCanceled(), "never canceled");
-            TestSupport.check(!xpFirst.getDrops().isEmpty(),
-                    "blockDrops off: the drop list stays for vanilla");
-            TestSupport.check(xpFirst.getDroppedExperience() == 0,
-                    "blockExperience on: zeroed so popExperience is a no-op");
+            DropEvents.handleBlockBreak(blockEvent(level, abs, breaker));
+            level.addFreshEntity(orbAt(level, abs, 11));
+            level.addFreshEntity(itemAt(level, abs, new ItemStack(Items.IRON_INGOT, 3)));
             TestSupport.check(breaker.totalExperience == 11,
                     "blockExperience on: awarded directly to the breaker");
+            TestSupport.check(TestSupport.countItem(breaker, Items.IRON_INGOT) == 0,
+                    "blockDrops off: nothing may be inserted");
+            TestSupport.check(TestSupport.entitiesNear(helper, ExperienceOrb.class).isEmpty(),
+                    "blockExperience on: the orb must be claimed, never left in the world");
+            TestSupport.check(!TestSupport.entitiesNear(helper, ItemEntity.class).isEmpty(),
+                    "blockDrops off: the drop must join the world like vanilla");
+            TestSupport.endServerTick(server);
 
             config.blockDrops.set(true);
             config.blockExperience.set(false);
-            var dropsFirst = blockEvent(level, abs, breaker, 11);
-            DropEvents.handleBlockDrops(dropsFirst);
-            TestSupport.check(dropsFirst.getDrops().isEmpty(),
-                    "blockDrops on: the drop must be absorbed");
-            TestSupport.check(dropsFirst.getDroppedExperience() == 11,
-                    "blockExperience off: the amount stays for vanilla");
+            DropEvents.handleBlockBreak(blockEvent(level, abs, breaker));
+            level.addFreshEntity(orbAt(level, abs, 11));
+            level.addFreshEntity(itemAt(level, abs, new ItemStack(Items.GOLD_INGOT, 2)));
+            TestSupport.check(TestSupport.countItem(breaker, Items.GOLD_INGOT) == 2,
+                    "blockDrops on: the drop must be inserted");
             TestSupport.check(breaker.totalExperience == 11,
                     "blockExperience off: no further award");
+            TestSupport.check(TestSupport.entitiesNear(helper, ExperienceOrb.class).size() == 1,
+                    "blockExperience off: the orb must join the world like vanilla");
+            TestSupport.check(TestSupport.entitiesNear(helper, ItemEntity.class).size() == 1,
+                    "blockDrops on: the claimed drop must never join the world");
+            TestSupport.endServerTick(server);
 
             config.blockDrops.set(false);
             config.blockExperience.set(false);
-            var untouched = blockEvent(level, abs, breaker, 11);
-            DropEvents.handleBlockDrops(untouched);
-            TestSupport.check(!untouched.getDrops().isEmpty(),
-                    "both off: the drop list stays for vanilla");
-            TestSupport.check(untouched.getDroppedExperience() == 11,
-                    "both off: the amount stays for vanilla");
+            DropEvents.handleBlockBreak(blockEvent(level, abs, breaker));
+            level.addFreshEntity(orbAt(level, abs, 11));
+            level.addFreshEntity(itemAt(level, abs, new ItemStack(Items.COBBLESTONE, 4)));
+            TestSupport.check(TestSupport.countItem(breaker, Items.COBBLESTONE) == 0,
+                    "both off: nothing may be inserted");
             TestSupport.check(breaker.totalExperience == 11, "both off: no award");
+            TestSupport.check(TestSupport.entitiesNear(helper, ExperienceOrb.class).size() == 2,
+                    "both off: the orb must join the world like vanilla");
+            TestSupport.check(TestSupport.entitiesNear(helper, ItemEntity.class).size() == 2,
+                    "both off: the drop must join the world like vanilla");
         } finally {
             config.blockDrops.set(wasDrops);
             config.blockExperience.set(wasXp);
@@ -306,18 +337,18 @@ public final class QuickLootGameTests {
     public static void livingEventsFlowThroughTheBus(GameTestHelper helper) {
         ServerPlayer killer = TestSupport.join(helper, "bus-killer");
         var level = helper.getLevel();
-        var victim = helper.makeMockPlayer(GameType.CREATIVE);
+        var victim = helper.makeMockPlayer();
 
         var xpEvent = new LivingExperienceDropEvent(victim, killer, 30);
-        NeoForge.EVENT_BUS.post(xpEvent);
+        MinecraftForge.EVENT_BUS.post(xpEvent);
         TestSupport.check(!xpEvent.isCanceled(), "the XP event must never be canceled");
         TestSupport.check(xpEvent.getDroppedExperience() == 0, "the orb amount must be zeroed");
         TestSupport.check(killer.totalExperience == 30, "the killer must be awarded the full share directly");
 
         var drops = new ArrayList<ItemEntity>();
         drops.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND)));
-        var dropsEvent = new LivingDropsEvent(victim, level.damageSources().playerAttack(killer), drops, true);
-        NeoForge.EVENT_BUS.post(dropsEvent);
+        var dropsEvent = new LivingDropsEvent(victim, level.damageSources().playerAttack(killer), drops, 0, true);
+        MinecraftForge.EVENT_BUS.post(dropsEvent);
         TestSupport.check(!dropsEvent.isCanceled(), "the drops event must never be canceled");
         TestSupport.check(dropsEvent.getDrops().isEmpty(), "the drop must be absorbed");
         TestSupport.check(TestSupport.countItem(killer, Items.DIAMOND) == 1,
@@ -336,7 +367,7 @@ public final class QuickLootGameTests {
         var config = QuickLootConfig.SERVER;
         boolean wasDrops = config.mobDrops.get();
         boolean wasXp = config.mobExperience.get();
-        var victim = helper.makeMockPlayer(GameType.CREATIVE);
+        var victim = helper.makeMockPlayer();
         var level = helper.getLevel();
         try {
             config.mobDrops.set(true);
@@ -344,7 +375,7 @@ public final class QuickLootGameTests {
             var dropsA = new ArrayList<ItemEntity>();
             dropsA.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND)));
             var dropsEventA = new LivingDropsEvent(
-                    victim, level.damageSources().playerAttack(killer), dropsA, true);
+                    victim, level.damageSources().playerAttack(killer), dropsA, 0, true);
             DropEvents.handleLivingDrops(dropsEventA, null);
             TestSupport.check(dropsEventA.getDrops().isEmpty(),
                     "XP off: the item side must still absorb");
@@ -362,7 +393,7 @@ public final class QuickLootGameTests {
             var dropsB = new ArrayList<ItemEntity>();
             dropsB.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND)));
             var dropsEventB = new LivingDropsEvent(
-                    victim, level.damageSources().playerAttack(killer), dropsB, true);
+                    victim, level.damageSources().playerAttack(killer), dropsB, 0, true);
             DropEvents.handleLivingDrops(dropsEventB, null);
             TestSupport.check(dropsEventB.getDrops().size() == 1,
                     "mobDrops off: the drop list stays for vanilla");
@@ -378,7 +409,7 @@ public final class QuickLootGameTests {
             var dropsC = new ArrayList<ItemEntity>();
             dropsC.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND)));
             var dropsEventC = new LivingDropsEvent(
-                    victim, level.damageSources().playerAttack(killer), dropsC, true);
+                    victim, level.damageSources().playerAttack(killer), dropsC, 0, true);
             DropEvents.handleLivingDrops(dropsEventC, null);
             var xpEventC = new LivingExperienceDropEvent(victim, killer, 30);
             DropEvents.handleLivingXpDrop(xpEventC, null);
@@ -411,11 +442,11 @@ public final class QuickLootGameTests {
             config.partyLootAmount.set(PartyAmount.SPLIT_EQUALLY);
 
             var level = helper.getLevel();
-            var victim = helper.makeMockPlayer(GameType.CREATIVE);
+            var victim = helper.makeMockPlayer();
             var drops = new ArrayList<ItemEntity>();
             drops.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND, 3)));
             var event = new LivingDropsEvent(
-                    victim, level.damageSources().playerAttack(killer), drops, true);
+                    victim, level.damageSources().playerAttack(killer), drops, 0, true);
             DropEvents.handleLivingDrops(event, fixedParty(killer, member));
 
             TestSupport.check(!event.isCanceled(), "never canceled");
@@ -448,22 +479,22 @@ public final class QuickLootGameTests {
 
         var level = helper.getLevel();
         var source = level.damageSources();
-        var victimOne = helper.makeMockPlayer(GameType.CREATIVE);
+        var victimOne = helper.makeMockPlayer();
         var first = new ArrayList<ItemEntity>();
         first.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND, 5)));
         DropEvents.handleLivingDrops(
-                new LivingDropsEvent(victimOne, source.playerAttack(killer), first, true),
+                new LivingDropsEvent(victimOne, source.playerAttack(killer), first, 0, true),
                 fixedParty(killer, member));
         TestSupport.check(TestSupport.countItem(killer, Items.DIAMOND) == 5,
                 "KILLING_BLOW: the killer receives the whole stack");
         TestSupport.check(TestSupport.countItem(member, Items.DIAMOND) == 0,
                 "KILLING_BLOW: the member receives nothing");
 
-        var victimTwo = helper.makeMockPlayer(GameType.CREATIVE);
+        var victimTwo = helper.makeMockPlayer();
         var second = new ArrayList<ItemEntity>();
         second.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND, 4)));
         var offlineParty = fixedParty(List.of(killer.getUUID(), UUID.randomUUID()));
-        var event = new LivingDropsEvent(victimTwo, source.playerAttack(killer), second, true);
+        var event = new LivingDropsEvent(victimTwo, source.playerAttack(killer), second, 0, true);
         DropEvents.handleLivingDrops(event, offlineParty);
         TestSupport.check(!event.isCanceled(), "never canceled");
         TestSupport.check(TestSupport.countItem(killer, Items.DIAMOND) == 9,
@@ -493,7 +524,7 @@ public final class QuickLootGameTests {
             var level = helper.getLevel();
             var source = level.damageSources();
 
-            var victim = helper.makeMockPlayer(GameType.CREATIVE);
+            var victim = helper.makeMockPlayer();
             var xpEvent = new LivingExperienceDropEvent(victim, killer, 10);
             DropEvents.handleLivingXpDrop(xpEvent, party);
             TestSupport.check(!xpEvent.isCanceled(), "the XP event must never be canceled");
@@ -503,17 +534,17 @@ public final class QuickLootGameTests {
             var firstDrops = new ArrayList<ItemEntity>();
             firstDrops.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND, 4)));
             DropEvents.handleLivingDrops(
-                    new LivingDropsEvent(victim, source.playerAttack(killer), firstDrops, true), party);
+                    new LivingDropsEvent(victim, source.playerAttack(killer), firstDrops, 0, true), party);
             TestSupport.check(TestSupport.countItem(killer, Items.DIAMOND) == 4,
                     "the same kill's drops reuse the plan resolved by the XP event");
             TestSupport.check(TestSupport.countItem(member, Items.DIAMOND) == 0,
                     "one rotation per kill: the member must not also receive the first kill");
 
-            var victimTwo = helper.makeMockPlayer(GameType.CREATIVE);
+            var victimTwo = helper.makeMockPlayer();
             var secondDrops = new ArrayList<ItemEntity>();
             secondDrops.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND, 7)));
             DropEvents.handleLivingDrops(
-                    new LivingDropsEvent(victimTwo, source.playerAttack(killer), secondDrops, true), party);
+                    new LivingDropsEvent(victimTwo, source.playerAttack(killer), secondDrops, 0, true), party);
             TestSupport.check(TestSupport.countItem(member, Items.DIAMOND) == 7,
                     "the second kill advances rotation exactly once - slot 1 is the member");
             TestSupport.check(TestSupport.countItem(killer, Items.DIAMOND) == 4,
@@ -569,11 +600,11 @@ public final class QuickLootGameTests {
 
             // Items: 3 diamonds split 2/1 although the config says
             // KILLING_BLOW / OWNER_ONLY.
-            var victimOne = helper.makeMockPlayer(GameType.CREATIVE);
+            var victimOne = helper.makeMockPlayer();
             var first = new ArrayList<ItemEntity>();
             first.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND, 3)));
             DropEvents.handleLivingDrops(
-                    new LivingDropsEvent(victimOne, source.playerAttack(killer), first, true), party);
+                    new LivingDropsEvent(victimOne, source.playerAttack(killer), first, 0, true), party);
             TestSupport.check(TestSupport.countItem(killer, Items.DIAMOND) == 2,
                     "the override must split the stack: the killer takes the remainder share, 2 of 3");
             TestSupport.check(TestSupport.countItem(member, Items.DIAMOND) == 1,
@@ -593,11 +624,11 @@ public final class QuickLootGameTests {
                     PartySettingOverrides.KEY_LOOT_AMOUNT, "SPLIT_EQUALLY",
                     PartySettingOverrides.KEY_ENABLED, "false");
             var optOut = fixedParty(List.of(killer.getUUID(), member.getUUID()), optOutOverrides);
-            var victimTwo = helper.makeMockPlayer(GameType.CREATIVE);
+            var victimTwo = helper.makeMockPlayer();
             var second = new ArrayList<ItemEntity>();
             second.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND, 4)));
             DropEvents.handleLivingDrops(
-                    new LivingDropsEvent(victimTwo, source.playerAttack(killer), second, true), optOut);
+                    new LivingDropsEvent(victimTwo, source.playerAttack(killer), second, 0, true), optOut);
             TestSupport.check(TestSupport.countItem(killer, Items.DIAMOND) == 6,
                     "an enabled=false override collapses the kill to solo: the killer takes all 4");
             TestSupport.check(TestSupport.countItem(member, Items.DIAMOND) == 1,
@@ -606,11 +637,11 @@ public final class QuickLootGameTests {
             // The global switch is the master: off server-side, no override
             // opts the party back in.
             config.partyEnabled.set(false);
-            var victimThree = helper.makeMockPlayer(GameType.CREATIVE);
+            var victimThree = helper.makeMockPlayer();
             var third = new ArrayList<ItemEntity>();
             third.add(itemAt(level, helper.absolutePos(BlockPos.ZERO), new ItemStack(Items.DIAMOND, 5)));
             DropEvents.handleLivingDrops(
-                    new LivingDropsEvent(victimThree, source.playerAttack(killer), third, true), party);
+                    new LivingDropsEvent(victimThree, source.playerAttack(killer), third, 0, true), party);
             TestSupport.check(TestSupport.countItem(killer, Items.DIAMOND) == 11,
                     "party.enabled=false is the master switch: the killer still takes everything");
             TestSupport.check(TestSupport.countItem(member, Items.DIAMOND) == 1,
@@ -673,17 +704,15 @@ public final class QuickLootGameTests {
         helper.succeed();
     }
 
-    /** The notification payload round-trips stacks and experience through its stream codec. */
+    /** The notification payload round-trips stacks and experience through its hand-written codec. */
     @GameTest(template = "empty")
     public static void insertedPayloadRoundTrips(GameTestHelper helper) {
-        var buffer = new RegistryFriendlyByteBuf(
-                Unpooled.buffer(), helper.getLevel().getServer().registryAccess(),
-                ConnectionType.NEOFORGE);
+        var buffer = new FriendlyByteBuf(Unpooled.buffer());
         try {
             var original = new InsertedPayload(
                     List.of(new ItemStack(Items.DIAMOND, 7), new ItemStack(Items.EMERALD)), 42);
-            InsertedPayload.STREAM_CODEC.encode(buffer, original);
-            var decoded = InsertedPayload.STREAM_CODEC.decode(buffer);
+            original.encode(buffer);
+            var decoded = InsertedPayload.decode(buffer);
             TestSupport.check(decoded.xp() == 42, "the experience must round-trip");
             TestSupport.check(decoded.stacks().size() == 2, "both stacks must round-trip");
             TestSupport.check(ItemStack.matches(decoded.stacks().get(0), original.stacks().get(0)),
@@ -785,13 +814,13 @@ public final class QuickLootGameTests {
         return new ItemEntity(level, pos.x, pos.y, pos.z, stack);
     }
 
-    private static BlockDropsEvent blockEvent(
-            ServerLevel level, BlockPos absolutePos, ServerPlayer breaker, int experience) {
-        var drops = new ArrayList<ItemEntity>();
-        drops.add(itemAt(level, absolutePos, new ItemStack(Items.STONE)));
-        var event = new BlockDropsEvent(level, absolutePos, Blocks.STONE.defaultBlockState(),
-                null, drops, breaker, ItemStack.EMPTY);
-        event.setDroppedExperience(experience);
-        return event;
+    private static BlockEvent.BreakEvent blockEvent(
+            ServerLevel level, BlockPos absolutePos, ServerPlayer breaker) {
+        return new BlockEvent.BreakEvent(level, absolutePos, Blocks.STONE.defaultBlockState(), breaker);
+    }
+
+    private static ExperienceOrb orbAt(ServerLevel level, BlockPos absolutePos, int value) {
+        Vec3 pos = Vec3.atBottomCenterOf(absolutePos);
+        return new ExperienceOrb(level, pos.x, pos.y, pos.z, value);
     }
 }

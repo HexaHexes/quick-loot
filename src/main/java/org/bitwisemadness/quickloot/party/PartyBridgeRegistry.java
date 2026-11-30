@@ -1,6 +1,6 @@
 package org.bitwisemadness.quickloot.party;
 
-import net.neoforged.fml.ModList;
+import net.minecraftforge.fml.ModList;
 import org.bitwisemadness.quickloot.config.QuickLootConfig;
 
 /**

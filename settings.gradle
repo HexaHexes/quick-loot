@@ -1,6 +1,12 @@
 pluginManagement {
     repositories {
         gradlePluginPortal()
+        // ForgeGradle is published on the MinecraftForge maven, not the
+        // Gradle plugin portal (issue #114).
+        maven {
+            name = 'MinecraftForge'
+            url = 'https://maven.minecraftforge.net/'
+        }
     }
 }
 
