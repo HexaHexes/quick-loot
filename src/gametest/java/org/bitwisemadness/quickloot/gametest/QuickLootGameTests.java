@@ -1,5 +1,6 @@
 package org.bitwisemadness.quickloot.gametest;
 
+import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import dev.betterparty.api.v1.settings.BetterPartyAddonSettings;
 import dev.ftb.mods.ftblibrary.icon.Color4I;
@@ -12,7 +13,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -26,15 +29,20 @@ import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.common.util.FakePlayer;
+import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.event.entity.living.LivingDropsEvent;
 import net.neoforged.neoforge.event.entity.living.LivingExperienceDropEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.level.BlockDropsEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.network.connection.ConnectionType;
@@ -70,9 +78,134 @@ public final class QuickLootGameTests {
     private QuickLootGameTests() {
     }
 
+    /**
+     * One-shot stand-in for a mod that pops a product from its own break
+     * listener (Apotheosis' Boon of the Earth, issue #31): registered once on
+     * first use and inert unless a test has parked a position here, so no
+     * listener-removal API is needed and every other test's breaks no-op.
+     */
+    private static volatile ServerLevel earlySpawnerLevel;
+    private static volatile BlockPos earlySpawnerPos;
+    private static boolean earlySpawnerRegistered;
+
+    private static final Consumer<BlockEvent.BreakEvent> EARLY_PRODUCT_SPAWNER = event -> {
+        ServerLevel level = earlySpawnerLevel;
+        BlockPos pos = earlySpawnerPos;
+        if (level != null && pos != null) {
+            level.addFreshEntity(itemAt(level, pos, new ItemStack(Items.DIAMOND)));
+        }
+    };
+
     /** The mod is loaded and the empty structure template resolves. */
     @GameTest(template = "empty")
     public static void mod_loads(GameTestHelper helper) {
+        helper.succeed();
+    }
+
+    /**
+     * A product spawned while the break event still dispatches (Apotheosis'
+     * Boon of the Earth, issue #31) is claimed: the pending break records at
+     * {@code HIGHEST}, so it exists before the listener that pops the product
+     * joins it, the diamond lands in the breaker's inventory, and the entity
+     * never reaches the world. Exactly one toast waits at the tick-end flush.
+     */
+    @GameTest(template = "empty")
+    public static void productSpawnedDuringTheBreakEventIsClaimed(GameTestHelper helper) {
+        ServerPlayer breaker = TestSupport.join(helper, "early-product");
+        var level = helper.getLevel();
+        BlockPos abs = helper.absolutePos(BlockPos.ZERO);
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.enabled.get() && config.blockDrops.get(),
+                "the test assumes the block keys default on");
+
+        // Registered once for the run and inert behind the position flag, so
+        // no listener-removal API is needed and other tests' breaks no-op.
+        earlySpawnerLevel = level;
+        earlySpawnerPos = abs;
+        try {
+            if (!earlySpawnerRegistered) {
+                NeoForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                        BlockEvent.BreakEvent.class, EARLY_PRODUCT_SPAWNER);
+                earlySpawnerRegistered = true;
+            }
+            NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(
+                    level, abs, Blocks.STONE.defaultBlockState(), breaker));
+        } finally {
+            earlySpawnerPos = null;
+            earlySpawnerLevel = null;
+        }
+
+        TestSupport.check(TestSupport.countItem(breaker, Items.DIAMOND) == 1,
+                "a product spawned while the break event fires must be claimed");
+        TestSupport.check(TestSupport.entitiesNear(helper, ItemEntity.class).isEmpty(),
+                "the claimed product must never reach the world");
+
+        TestSupport.endServerTick(level.getServer());
+        List<InsertedPayload> toasts = TestSupport.drainInserted(breaker);
+        TestSupport.check(toasts.size() == 1, "exactly one toast packet per early product");
+        helper.succeed();
+    }
+
+    /**
+     * A fake-player break's products reach the real player behind it (issue
+     * #31): the pending resolves the fake's UUID to the online owner, so the
+     * owner's inventory receives the felled logs and the fake's throwaway
+     * inventory never does. Exactly one toast waits at the tick-end flush.
+     */
+    @GameTest(template = "empty")
+    public static void fakePlayerBreakProductsReachTheRealPlayer(GameTestHelper helper) {
+        ServerPlayer owner = TestSupport.join(helper, "chain-owner");
+        var level = helper.getLevel();
+        BlockPos abs = helper.absolutePos(BlockPos.ZERO);
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.enabled.get() && config.blockDrops.get(),
+                "the test assumes the block keys default on");
+
+        FakePlayer fake = FakePlayerFactory.get(level,
+                new GameProfile(owner.getUUID(), owner.getGameProfile().getName()));
+        NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(
+                level, abs, Blocks.OAK_LOG.defaultBlockState(), fake));
+        level.addFreshEntity(itemAt(level, abs, new ItemStack(Items.OAK_LOG, 3)));
+
+        TestSupport.check(TestSupport.countItem(owner, Items.OAK_LOG) == 3,
+                "a fake-player break's products must reach the real player");
+        TestSupport.check(TestSupport.entitiesNear(helper, ItemEntity.class).isEmpty(),
+                "the products must never reach the world");
+
+        TestSupport.endServerTick(level.getServer());
+        List<InsertedPayload> toasts = TestSupport.drainInserted(owner);
+        TestSupport.check(toasts.size() == 1, "exactly one toast packet for the fake break");
+        helper.succeed();
+    }
+
+    /**
+     * A real silk-touch break inserts the ore block itself and awards no
+     * experience: the drop list carries the block (loot-table silk-touch
+     * condition) and the event's experience is 0, so neither raw diamonds nor
+     * an XP award may appear. Regression guard for enchantment parity
+     * (issue #33).
+     */
+    @GameTest(template = "empty")
+    public static void silkTouchBreakInsertsTheBlockAndNoXp(GameTestHelper helper) {
+        ServerPlayer miner = TestSupport.join(helper, "silk-miner");
+        miner.setGameMode(GameType.SURVIVAL);
+        ItemStack silkPick = new ItemStack(Items.DIAMOND_PICKAXE);
+        var silkTouch = miner.level().registryAccess()
+                .registryOrThrow(Registries.ENCHANTMENT)
+                .getHolderOrThrow(Enchantments.SILK_TOUCH);
+        silkPick.enchant(silkTouch, 1);
+        miner.getInventory().items.set(miner.getInventory().selected, silkPick);
+        helper.setBlock(BlockPos.ZERO, Blocks.DIAMOND_ORE);
+        long xpBefore = miner.totalExperience;
+
+        boolean broken = miner.gameMode.destroyBlock(helper.absolutePos(BlockPos.ZERO));
+        TestSupport.check(broken, "the diamond ore must break");
+        TestSupport.check(TestSupport.countItem(miner, Items.DIAMOND_ORE) == 1,
+                "silk touch: the drop must be the ore block itself");
+        TestSupport.check(TestSupport.countItem(miner, Items.DIAMOND) == 0,
+                "silk touch: no raw diamonds may be produced");
+        TestSupport.check(miner.totalExperience == xpBefore,
+                "silk touch: no block XP may be awarded");
         helper.succeed();
     }
 

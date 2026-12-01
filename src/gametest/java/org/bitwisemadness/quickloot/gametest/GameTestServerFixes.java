@@ -1,7 +1,9 @@
 package org.bitwisemadness.quickloot.gametest;
 
+import com.electronwill.nightconfig.core.file.FileWatcher;
 import java.io.File;
 import java.lang.reflect.Field;
+import java.nio.file.Paths;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.Services;
 import net.minecraft.server.players.GameProfileCache;
@@ -9,6 +11,7 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import org.bitwisemadness.quickloot.QuickLoot;
 
 /**
@@ -55,5 +58,22 @@ public final class GameTestServerFixes {
                     "GameTest profile-cache setup failed - staged mods assume a real server",
                     reflectionFailure);
         }
+    }
+
+    /**
+     * Drops the live-reload watch on this mod's server config before the
+     * first test tick. Every config {@code set()} autosaves, and the watcher's
+     * reload runs on its own thread: a reload whose file read straddles the
+     * server thread's next set replaces the in-memory values with file
+     * content, reverting whichever gate a test just flipped - the lost-update
+     * storm that failed batches of unrelated tests on CI. A GameTest run only
+     * ever touches config from the server thread, so removing the watch makes
+     * memory the single writer; production keeps live reload because this
+     * class ships only in the gametest source set.
+     */
+    @SubscribeEvent
+    public static void onServerStarted(ServerStartedEvent event) {
+        FileWatcher.defaultInstance().removeWatch(
+                Paths.get("./world/serverconfig/quick_loot-server.toml"));
     }
 }

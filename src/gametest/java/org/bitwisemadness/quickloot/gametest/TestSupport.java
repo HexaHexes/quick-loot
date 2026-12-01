@@ -14,6 +14,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
@@ -21,6 +22,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.registration.ChannelAttributes;
 import org.bitwisemadness.quickloot.QuickLoot;
 import org.bitwisemadness.quickloot.net.InsertedPayload;
@@ -227,6 +230,16 @@ final class TestSupport {
             }
         }
         return found;
+    }
+
+    /**
+     * Posts one server-tick end so a pending break's flush runs inside the
+     * test method: the GameTest server may not tick between a break and the
+     * assertions, and the Loot Journal toast for a pending break waits for
+     * exactly this event.
+     */
+    static void endServerTick(MinecraftServer server) {
+        NeoForge.EVENT_BUS.post(new ServerTickEvent.Post(() -> true, server));
     }
 
     /** Entities of one type near the structure origin - for "no orb spawned" style assertions. */
