@@ -7,24 +7,31 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDropsEvent;
 import net.neoforged.neoforge.event.entity.living.LivingExperienceDropEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.level.BlockDropsEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.bitwisemadness.quickloot.QuickLoot;
 import org.bitwisemadness.quickloot.compat.LightmansCurrencyIntegration;
 import org.bitwisemadness.quickloot.config.QuickLootConfig;
@@ -39,16 +46,30 @@ import org.bitwisemadness.quickloot.party.PartySettingOverrides;
 import org.bitwisemadness.quickloot.party.ResolvedParty;
 
 /**
- * Drop events: mutate the live drop collections and amounts, never cancel
- * them.
+ * Drop events: kill loot mutates the live drop collections and amounts, never
+ * cancels them; block loot rides {@code BlockDropsEvent} while a break's
+ * extra products are claimed from the world as they join it.
  *
- * <p>Items are taken by removing absorbed {@link ItemEntity}s (or shrinking a
- * partial one via {@code setItem}); experience is taken by awarding the
- * event's points directly to the recipients and mutating the amount to 0, so
- * {@code ExperienceOrb.award(..., 0)} / {@code popExperience} become no-ops
+ * <p>Kill items are taken by removing absorbed {@link ItemEntity}s (or
+ * shrinking a partial one via {@code setItem}), kill experience by awarding
+ * the event's points directly to the recipients and mutating the amount to 0,
+ * so {@code ExperienceOrb.award(..., 0)} / {@code popExperience} become no-ops
  * while {@code spawnAfterBreak} and every other vanilla side effect stay
- * intact. Cancellation is never used - for blocks it would suppress
- * {@code spawnAfterBreak} and experience entirely.</p>
+ * intact. Neither kill event is ever canceled.</p>
+ *
+ * <p>The break's own drops and experience arrive fully formed in
+ * {@code BlockDropsEvent} and are taken there (issue #13's two halves), but a
+ * break's <em>extra</em> products do not: other mods pop them from their own
+ * break listeners - Apotheosis' Boon of the Earth rolls its ore from a
+ * LOW-priority listener through {@code Block.popResource} (issue #31) - and
+ * they reach the world as ordinary entity joins. A {@link PendingBreak}
+ * recorded while {@code BlockEvent.BreakEvent} fires, at
+ * {@link EventPriority#HIGHEST} so it exists ahead of every listener, claims
+ * those joins at the break's spot within the same tick; the main drops never
+ * reach it because {@code BlockDropsEvent} absorbs them before they spawn,
+ * so the two paths cannot double-claim. The Loot Journal toast for a pending
+ * break waits for that tick's {@link ServerTickEvent} end, once everything
+ * the break spawned has been claimed.</p>
  *
  * <p>Experience rides the same party recipients, amount matrix and Loot
  * Journal notification as the items beside it (via {@code pickupXp}, since no
@@ -101,6 +122,52 @@ public final class DropEvents {
      * ground fallback they are, never be re-absorbed.
      */
     private static boolean scooping;
+
+    /**
+     * Breaks awaiting their extra products, newest last. NeoForge fires
+     * {@code BlockEvent.BreakEvent} before the break's own drops (which
+     * {@code BlockDropsEvent} later hands over fully formed), but products
+     * other mods pop from their own listeners join the world as entity joins
+     * in the same call stack - so each pending holds the claim the join
+     * handler spends: which halves of the break are enabled, the
+     * notifications the insertions accumulate, and the experience awarded so
+     * far. Flushed in full at every server-tick end, so at most one tick of
+     * breaks is ever retained.
+     */
+    private static final List<PendingBreak> PENDING_BREAKS = new ArrayList<>();
+
+    /**
+     * One recorded break: the breaker to insert into, the dimension and
+     * position its extra products spawn at, the game tick it ran on (so only
+     * that tick's spawns at that spot can ever claim it), and the two
+     * independently gated halves (issue #13). Notifications and experience
+     * grow as the break's joins are claimed and are read once at the flush.
+     */
+    private static final class PendingBreak {
+        private final ServerPlayer player;
+        private final ServerLevel level;
+        private final BlockPos pos;
+        private final long gameTime;
+        private final boolean insertItems;
+        private final boolean awardXp;
+        private final List<ItemStack> notifications = new ArrayList<>();
+        private int xp;
+
+        PendingBreak(
+                ServerPlayer player,
+                ServerLevel level,
+                BlockPos pos,
+                long gameTime,
+                boolean insertItems,
+                boolean awardXp) {
+            this.player = player;
+            this.level = level;
+            this.pos = pos;
+            this.gameTime = gameTime;
+            this.insertItems = insertItems;
+            this.awardXp = awardXp;
+        }
+    }
 
     private DropEvents() {
     }
@@ -277,6 +344,116 @@ public final class DropEvents {
     }
 
     /**
+     * Claims what just joined the world: a break's experience orb, a break's
+     * extra freshly popped item, or - if no break owns the spawn - an item at
+     * a recorded corpse. Dispatch order matters: the {@link #scooping} guard
+     * lets our own overflow spawns through to the ground, an
+     * {@link ExperienceOrb} can only ever concern a pending break, and an
+     * item a pending break declines still reaches the corpse path. Server
+     * side only; client joins never resolve here.
+     */
+    @SubscribeEvent
+    public static void onEntityJoin(EntityJoinLevelEvent event) {
+        if (scooping || !(event.getLevel() instanceof ServerLevel level)) {
+            return;
+        }
+        if (event.getEntity() instanceof ExperienceOrb orb) {
+            scoopBlockExperience(event, orb, level);
+            return;
+        }
+        if (event.getEntity() instanceof ItemEntity item
+                && item.getAge() == 0
+                && scoopBlockDrop(event, item, level)) {
+            return;
+        }
+        scoopCorpseDrop(event, level);
+    }
+
+    /**
+     * Claims one freshly joined extra product for the break recorded at its
+     * position this tick: a fully absorbed stack never joins the world, and a
+     * claimed-but-unchanged stack still joins untouched (the inventory was
+     * simply full). Returns whether a pending break owned the claim so the
+     * corpse path cannot double-claim it. Lightman's Currency coins are
+     * always declined: kill coins near a fresh break must keep resolving
+     * through {@link #collectFreshCoins}, and block-dropped coins fall back
+     * to vanilla pickup (documented edge, issue #11).
+     *
+     * <p>The break's main drops never reach this method: {@code BlockDropsEvent}
+     * absorbs them from the event list before they spawn, so a pending only
+     * ever sees products popped outside that list (issue #31).</p>
+     */
+    private static boolean scoopBlockDrop(
+            EntityJoinLevelEvent event, ItemEntity item, ServerLevel level) {
+        ItemStack stack = item.getItem();
+        if (stack.isEmpty()) {
+            return false;
+        }
+        if (ModList.get().isLoaded("lightmanscurrency")
+                && LightmansCurrencyIntegration.isCoinAllowed(stack)) {
+            return false;
+        }
+        PendingBreak pending = matchingBreak(level, item.position(), event.loadedFromDisk());
+        if (pending == null || !pending.insertItems) {
+            return false;
+        }
+        ItemStack leftover = DropInserter.insert(pending.player, stack, pending.notifications);
+        if (leftover.isEmpty()) {
+            event.setCanceled(true);
+        } else if (leftover.getCount() != stack.getCount()) {
+            item.setItem(leftover);
+        }
+        return true;
+    }
+
+    /**
+     * Claims the break's extra experience orb the moment it would join: the
+     * points are awarded to the breaker immediately, only the toast waits for
+     * the tick-end flush. Without a pending - or with the XP half gated off -
+     * the orb stays in the world and vanilla pickup applies, exactly as if
+     * the mod were off. Awarding before canceling keeps the points safe even
+     * if the cancellation were ever refused. The break's own experience never
+     * reaches this method: {@code BlockDropsEvent} awards it in-event and
+     * zeroes the amount, so no orb spawns for it.
+     */
+    private static void scoopBlockExperience(
+            EntityJoinLevelEvent event, ExperienceOrb orb, ServerLevel level) {
+        PendingBreak pending = matchingBreak(level, orb.position(), event.loadedFromDisk());
+        if (pending == null || !pending.awardXp) {
+            return;
+        }
+        int value = orb.getValue();
+        event.setCanceled(true);
+        pending.xp += value;
+        XpAwards.award(pending.player, value);
+    }
+
+    /**
+     * The pending break whose recorded position this spawn belongs to, newest
+     * first so the most recent break at overlapping spots owns its own
+     * products. Same dimension, same game tick, inside the break's one-block
+     * bubble - and never a spawn loaded from disk, whose age says nothing
+     * about where it was saved. Returns {@code null} when nothing claims the
+     * spawn, which is what sends it to the corpse path or vanilla pickup.
+     */
+    private static PendingBreak matchingBreak(
+            ServerLevel level, Vec3 position, boolean loadedFromDisk) {
+        if (loadedFromDisk) {
+            return null;
+        }
+        long now = level.getGameTime();
+        for (int i = PENDING_BREAKS.size() - 1; i >= 0; i--) {
+            PendingBreak pending = PENDING_BREAKS.get(i);
+            if (pending.level == level
+                    && pending.gameTime == now
+                    && new AABB(pending.pos).inflate(1.0).contains(position)) {
+                return pending;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Scoops an item spawned at a recorded corpse during the same tick into
      * the harvester's distribution, mirroring {@link #collectFreshCoins}:
      * fully absorbed items never join the world, a partial absorption joins
@@ -285,13 +462,11 @@ public final class DropEvents {
      * Never widened past same-tick spawns at the corpse, or it starts taking
      * ground drops that belong to vanilla pickup.
      */
-    @SubscribeEvent
-    public static void onEntityJoin(EntityJoinLevelEvent event) {
+    private static void scoopCorpseDrop(EntityJoinLevelEvent event, ServerLevel level) {
         QuickLootConfig.Server config = QuickLootConfig.SERVER;
         if (!config.enabled.get() || !config.mobDrops.get() || !config.corpseHarvest.get()
-                || scooping || PENDING_HARVESTS.isEmpty()
+                || PENDING_HARVESTS.isEmpty()
                 || !(event.getEntity() instanceof ItemEntity item)
-                || !(event.getLevel() instanceof ServerLevel level)
                 || item.getAge() != 0) {
             return;
         }
@@ -379,6 +554,77 @@ public final class DropEvents {
         }
     }
 
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onBlockBreak(BlockEvent.BreakEvent event) {
+        handleBlockBreak(event);
+    }
+
+    /**
+     * Records what a break's own listener-popped products may take so
+     * {@link #onEntityJoin} can claim them. NeoForge hands the main drops
+     * over separately in {@code BlockDropsEvent} - that path needs no pending
+     * - but products other mods pop from their own break listeners never
+     * enter that list: Apotheosis' Boon of the Earth rolls its ore from a
+     * LOW-priority listener through {@code Block.popResource} (issue #31),
+     * whose item joins before a LOWEST-priority record would exist. Running
+     * at {@link EventPriority#HIGHEST} puts the pending ahead of every
+     * listener so the shape is claimed; nothing is inserted here, the pending
+     * just remembers the breaker, the spot and the two independently gated
+     * halves (issue #13): items ride {@code blockDrops}, XP rides
+     * {@code blockExperience}, and with both off (or master off) the break is
+     * left entirely alone.
+     *
+     * <p>The XP half mirrors the gates {@code popExperience} applies when it
+     * runs: with {@code doTileDrops} off vanilla spawns no orb, and during a
+     * block-snapshot restore vanilla's own drops are being replayed - neither
+     * may be re-awarded here. The break's own experience needs no such
+     * pending: {@code BlockDropsEvent} awards it in-event and zeroes the
+     * amount, so no orb spawns for it.</p>
+     *
+     * <p>The event is never mutated or canceled - canceling it would prevent
+     * the break itself. The default {@code receiveCanceled = false} still
+     * skips pre-canceled breaks (adventure mode, spectators, protection mods
+     * cancelling before delivery); a break canceled <em>after</em> this
+     * handler leaves a pending that expires unused at tick end, which is
+     * harmless - a canceled break spawns nothing at that position, and the
+     * empty flush sends nothing.</p>
+     *
+     * <p>The breaker is resolved behind a fake when the event carries one:
+     * Apotheosis' Chainsaw fells extra logs through a FakePlayer built from
+     * the owner's UUID (issue #31), and crediting that fake's throwaway
+     * inventory would swallow the drops. A fake belonging to nobody (machine
+     * breaks, the default profile) resolves to nothing and leaves the break
+     * to vanilla.</p>
+     */
+    public static void handleBlockBreak(BlockEvent.BreakEvent event) {
+        QuickLootConfig.Server config = QuickLootConfig.SERVER;
+        if (!config.enabled.get()) {
+            return;
+        }
+        if (!(event.getLevel() instanceof ServerLevel level)) {
+            return;
+        }
+        boolean insertItems = config.blockDrops.get();
+        boolean awardXp = config.blockExperience.get()
+                && level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS)
+                && !level.restoringBlockSnapshots;
+        if (!insertItems && !awardXp) {
+            return;
+        }
+        // Apotheosis' Chainsaw breaks extra logs through a FakePlayer built
+        // from the owner's UUID (issue #31); resolve the player behind it or
+        // the drops would be swallowed by the fake's throwaway inventory.
+        Player breaker = event.getPlayer();
+        if (breaker instanceof FakePlayer) {
+            breaker = level.getServer().getPlayerList().getPlayer(breaker.getUUID());
+        }
+        if (!(breaker instanceof ServerPlayer player)) {
+            return;
+        }
+        PENDING_BREAKS.add(new PendingBreak(
+                player, level, event.getPos(), level.getGameTime(), insertItems, awardXp));
+    }
+
     @SubscribeEvent
     public static void onBlockDrops(BlockDropsEvent event) {
         handleBlockDrops(event);
@@ -397,6 +643,12 @@ public final class DropEvents {
      * restore, vanilla spawns no orb, so nothing may be awarded here either.
      * The item side needs no such check - the captured drop list is already
      * empty under those gates.</p>
+     *
+     * <p>A fake breaker resolves to the real player behind it first (issue
+     * #31): {@code FakePlayer} is a {@link ServerPlayer}, so without the
+     * resolution a Chainsaw break's main drops would land in the fake's
+     * throwaway inventory and be swallowed. A fake belonging to nobody
+     * resolves to nothing and leaves the break to vanilla.</p>
      */
     public static void handleBlockDrops(BlockDropsEvent event) {
         QuickLootConfig.Server config = QuickLootConfig.SERVER;
@@ -408,7 +660,11 @@ public final class DropEvents {
         if (!insertItems && !awardXp) {
             return;
         }
-        if (!(event.getBreaker() instanceof ServerPlayer player)) {
+        Entity breaker = event.getBreaker();
+        if (breaker instanceof FakePlayer) {
+            breaker = event.getLevel().getServer().getPlayerList().getPlayer(breaker.getUUID());
+        }
+        if (!(breaker instanceof ServerPlayer player)) {
             return;
         }
         List<ItemStack> notifications = new ArrayList<>();
@@ -438,6 +694,39 @@ public final class DropEvents {
             awarded = xp;
         }
         InsertNotifier.send(player, notifications, awarded);
+    }
+
+    /**
+     * Flushes every pending break once the tick it ran in is over: by then
+     * the break's extra products - spawned inside the break's own call stack
+     * or its listeners' - have all been claimed, so one Loot Journal
+     * notification per pending covers everything, and the list starts empty
+     * for the next tick's breaks. {@link ServerTickEvent.Post} rather than
+     * {@code Pre}: a player's break arrives in the packet batch <em>after</em>
+     * a tick, so the very next event is that batch's following tick-end, and
+     * the same-tick guard in {@link #matchingBreak} keeps the pending inert
+     * for every spawn that tick produces anyway.
+     */
+    @SubscribeEvent
+    public static void onServerTick(ServerTickEvent.Post event) {
+        if (PENDING_BREAKS.isEmpty()) {
+            return;
+        }
+        // One notification per player for the tick: a multi-block break
+        // records several pendings, and one tick of one player's blocks
+        // belongs in one Loot Journal entry anyway.
+        Map<ServerPlayer, PendingBreak> merged = new LinkedHashMap<>();
+        for (PendingBreak pending : PENDING_BREAKS) {
+            PendingBreak bucket = merged.get(pending.player);
+            if (bucket == null) {
+                merged.put(pending.player, pending);
+            } else {
+                bucket.notifications.addAll(pending.notifications);
+                bucket.xp += pending.xp;
+            }
+        }
+        PENDING_BREAKS.clear();
+        merged.forEach((player, bucket) -> InsertNotifier.send(player, bucket.notifications, bucket.xp));
     }
 
     /**
