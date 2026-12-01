@@ -13,6 +13,7 @@ import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraftforge.event.entity.living.LivingDropsEvent;
@@ -167,6 +168,42 @@ public final class DragonMineZGameTests {
         } finally {
             config.kiBlocksMaxDrops.set(wasCap);
         }
+        helper.succeed();
+    }
+
+    /**
+     * Silk touch and fortune ride the ki path's held tool (issue #33): with a
+     * silk-touch pickaxe in hand the carved ore must come back as the block
+     * itself - never raw diamonds - and must earn no block XP, exactly as a
+     * swing of that tool would. Fortune shares the identical
+     * {@code getEnchantmentLevel} extraction one line below in
+     * {@code scoopKiBlock}, so the loot context and the exp roll both see the
+     * held enchantments through the same plumbing this test exercises.
+     */
+    @GameTest(template = "empty", batch = "quickloot_ki_silk")
+    public static void kiBlastUsesTheHeldToolForDropsAndXp(GameTestHelper helper) {
+        ServerPlayer attacker = TestSupport.join(helper, "ki-silk");
+        var level = helper.getLevel();
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.enabled.get() && config.blockDrops.get() && config.kiBlocks.get(),
+                "the test assumes the block keys default on");
+        ItemStack silkPick = new ItemStack(Items.DIAMOND_PICKAXE);
+        silkPick.enchant(Enchantments.SILK_TOUCH, 1);
+        attacker.getInventory().items.set(attacker.getInventory().selected, silkPick);
+        helper.setBlock(BlockPos.ZERO, Blocks.DIAMOND_ORE);
+        long xpBefore = attacker.totalExperience;
+
+        KiTerrainDestruction.carve(
+                level, helper.absolutePos(BlockPos.ZERO), 0.0F, 1.5F, Block.UPDATE_CLIENTS, attacker);
+
+        TestSupport.check(helper.getBlockState(BlockPos.ZERO).is(Blocks.AIR),
+                "the ki blast must destroy the block");
+        TestSupport.check(TestSupport.countItem(attacker, Items.DIAMOND_ORE) >= 1,
+                "silk touch: the drop must be the ore block itself, not raw diamonds");
+        TestSupport.check(TestSupport.countItem(attacker, Items.DIAMOND) == 0,
+                "silk touch: no raw diamonds may be produced");
+        TestSupport.check(attacker.totalExperience == xpBefore,
+                "silk touch: the block XP must be suppressed like vanilla");
         helper.succeed();
     }
 

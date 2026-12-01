@@ -17,6 +17,8 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -630,9 +632,12 @@ public final class DropEvents {
      * off ki destruction stays fully native: no drops, no experience); the
      * two halves then keep their usual independent keys - items behind
      * {@code blockDrops} and the per-attack cap, experience behind
-     * {@code blockExperience} and {@code doTileDrops}. The drop context names
-     * the attacking player as the destroying entity but carries no tool, so a
-     * ki blast never silk-touches anything.</p>
+     * {@code blockExperience} and {@code doTileDrops}. The attacking player's
+     * held item is the drop tool and the source of the fortune/silk-touch
+     * levels (issue #33), so a ki blast yields exactly what a swing of that
+     * tool would: silk-touch holders get the block back and no block XP,
+     * fortune holders get the boosted rolls - the same extraction Forge's own
+     * break event performs.</p>
      *
      * @param alreadyDropped blocks this attack has already produced drops for
      * @return the updated cap counter for the caller to carry
@@ -653,15 +658,20 @@ public final class DropEvents {
         PendingBreak pending = new PendingBreak(
                 player, level, pos, level.getGameTime(), insertItems, awardXp);
         PENDING_BREAKS.add(pending);
+        // The held tool counts exactly as it would on a swing: it is the drop
+        // tool and the source of the fortune/silk levels (issue #33).
+        ItemStack tool = player.getMainHandItem();
         if (awardXp) {
-            int value = before.getExpDrop(level, level.random, pos, 0, 0);
+            int fortune = EnchantmentHelper.getItemEnchantmentLevel(Enchantments.BLOCK_FORTUNE, tool);
+            int silk = EnchantmentHelper.getItemEnchantmentLevel(Enchantments.SILK_TOUCH, tool);
+            int value = before.getExpDrop(level, level.random, pos, fortune, silk);
             if (value > 0) {
                 XpAwards.award(player, value);
                 pending.xp += value;
             }
         }
         if (insertItems) {
-            Block.dropResources(before, level, pos, null, player, ItemStack.EMPTY);
+            Block.dropResources(before, level, pos, null, player, tool);
             return alreadyDropped + 1;
         }
         return alreadyDropped;
