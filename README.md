@@ -42,6 +42,11 @@ Loot Journal pickup notifications need the mod on the client.
   shows a pickup toast for any currency entering a wallet during play, exactly
   once per insert, including Lightman's Currency's own auto-pickup and
   wallet-screen deposits.
+- **Ki blasts mine too.** With DragonMine Z installed, blocks its ki attacks
+  destroyed produce their drops and experience - gated by `drops.kiBlocks`,
+  bounded per attack by `drops.kiBlocksMaxDrops` - and land in the attacking
+  player. A ki kill's loot already rides the ordinary kill path and needs
+  nothing extra.
 
 ## Party loot
 
@@ -84,6 +89,8 @@ in-game with Configured installed.
 | `drops.mobDrops` / `drops.blockDrops` | `true` | Insert mob and block drops (experience has its own keys below) |
 | `drops.mobExperience` / `drops.blockExperience` | `true` | Award kill and mining experience directly instead of spawning orbs; each independent of its drop key |
 | `drops.lightmansCoins` | `true` | Collect Lightman's Currency coins spawned at a mob's death into the insert pipeline |
+| `drops.kiBlocks` | `true` | Produce drops and experience from blocks destroyed by DragonMine Z ki attacks, into the attacking player |
+| `drops.kiBlocksMaxDrops` | `2048` | How many blocks a single ki attack may produce drops for; the rest destroys natively without drops |
 | `drops.useBackpacks` | `true` | Spill overflow into carried Sophisticated Backpacks |
 | `drops.coinsToWallet` | `true` | Route Lightman's Currency coins into the equipped wallet on every insert path |
 | `drops.lootJournalNotify` | `true` | Send inserted stacks and awarded experience to Loot Journal |
@@ -107,6 +114,7 @@ The mod runs on its own; each of these is optional and adds a piece:
 | Optional | [Sophisticated Backpacks](https://www.curseforge.com/minecraft/mc-mods/sophisticated-backpacks) | Loot routes into carried backpacks through their pickup upgrades |
 | Optional | [Loot Journal](https://www.curseforge.com/minecraft/mc-mods/loot-journal) | Pickup notifications for inserted stacks and experience (client side) |
 | Optional | [Lightman's Currency](https://www.curseforge.com/minecraft/mc-mods/lightmans-currency) | Coins route into the equipped wallet, with a pickup toast for every wallet insert |
+| Optional | [DragonMine Z](https://www.curseforge.com/minecraft/mc-mods/dragonminez) | Blocks destroyed by ki attacks drop into the attacking player (ki kills need nothing extra) |
 | Optional | [Better Party](https://www.curseforge.com/minecraft/mc-mods/better-party), [Open Parties and Claims](https://modrinth.com/mod/open-parties-and-claims), [FTB Teams](https://www.curseforge.com/minecraft/mc-mods/ftb-teams) | Party membership for shared kill loot (tried in that order under `AUTO`) |
 
 ## Credits
@@ -115,6 +123,7 @@ The mod runs on its own; each of these is optional and adds a piece:
 - [Sophisticated Backpacks](https://www.curseforge.com/minecraft/mc-mods/sophisticated-backpacks) by P3pp3r1y — backpack overflow through its public API.
 - [Loot Journal](https://www.curseforge.com/minecraft/mc-mods/loot-journal) by Obscuria — pickup notifications through its public API.
 - [Lightman's Currency](https://www.curseforge.com/minecraft/mc-mods/lightmans-currency) by Lightman314 — wallet and coin routing through its public API.
+- [DragonMine Z](https://www.curseforge.com/minecraft/mc-mods/dragonminez) — ki terrain destruction reached through one narrowly scoped mixin, since it exposes no event.
 - [Better Party](https://www.curseforge.com/minecraft/mc-mods/better-party) — party membership through its public API.
 - [Open Parties and Claims](https://modrinth.com/mod/open-parties-and-claims) by Xaero — party membership through its public API.
 - [FTB Teams](https://www.curseforge.com/minecraft/mc-mods/ftb-teams) — party membership through its public API.

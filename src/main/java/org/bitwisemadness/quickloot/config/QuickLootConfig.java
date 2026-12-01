@@ -33,6 +33,8 @@ public final class QuickLootConfig {
         public final ForgeConfigSpec.BooleanValue blockDrops;
         public final ForgeConfigSpec.BooleanValue mobExperience;
         public final ForgeConfigSpec.BooleanValue blockExperience;
+        public final ForgeConfigSpec.BooleanValue kiBlocks;
+        public final ForgeConfigSpec.IntValue kiBlocksMaxDrops;
         public final ForgeConfigSpec.BooleanValue lightmansCoins;
         public final ForgeConfigSpec.BooleanValue corpseHarvest;
         public final ForgeConfigSpec.BooleanValue useBackpacks;
@@ -60,6 +62,12 @@ public final class QuickLootConfig {
             blockExperience = builder.comment(
                     "Award block break experience directly to the breaker instead of spawning orbs. Independent of blockDrops: either key can be on without the other.")
                     .define("blockExperience", true);
+            kiBlocks = builder.comment(
+                    "Let DragonMine Z ki attacks produce block drops at all (requires DragonMine Z). The drops ride blockDrops straight into the attacking player's inventory, and blockExperience its experience; with this off ki terrain destruction keeps its native drop-less behaviour entirely.")
+                    .define("kiBlocks", true);
+            kiBlocksMaxDrops = builder.comment(
+                    "How many blocks a single ki attack may produce drops for, so one blast cannot flood the world with item entities. Blocks beyond the cap are still destroyed, natively without drops.")
+                    .defineInRange("kiBlocksMaxDrops", 2048, 0, Integer.MAX_VALUE);
             lightmansCoins = builder.comment(
                     "Collect Lightman's Currency coins spawned at a mob's death into the insert pipeline (requires Lightman's Currency; also needs drops.enabled and drops.mobDrops). With this off the coins stay on the ground like any other drop.")
                     .define("lightmansCoins", true);

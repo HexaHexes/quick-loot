@@ -37,10 +37,11 @@ side = "BOTH"
 
 # Optional integrations. Each is gated behind ModList.isLoaded in exactly one
 # integration class (Sophisticated Backpacks on the server, Loot Journal on the
-# client, Lightman's Currency on the server, party adapters server-side), so
-# none of them can class-load when the dependency is absent. Ranges are floors
-# and match the 1.20.1 builds this line pins in build.gradle; Forge only
-# enforces them for mandatory dependencies.
+# client, Lightman's Currency on the server, party adapters server-side,
+# DragonMine Z behind its adapter and mixin seam), so none of them can
+# class-load when the dependency is absent. Ranges are floors and match the
+# 1.20.1 builds this line pins in build.gradle; Forge only enforces them for
+# mandatory dependencies.
 [[dependencies.${mod_id}]]
 modId = "sophisticatedbackpacks"
 mandatory = false
@@ -80,5 +81,12 @@ side = "BOTH"
 modId = "lightmanscurrency"
 mandatory = false
 versionRange = "[1.20.1-2.3.0.6,)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.${mod_id}]]
+modId = "dragonminez"
+mandatory = false
+versionRange = "[2.2,)"
 ordering = "AFTER"
 side = "BOTH"

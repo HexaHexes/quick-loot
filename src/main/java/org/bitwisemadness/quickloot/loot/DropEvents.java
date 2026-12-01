@@ -17,6 +17,8 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
@@ -591,6 +593,57 @@ public final class DropEvents {
     }
 
     /**
+     * Claims one block DragonMine Z's ki terrain destruction replaced
+     * (issue #29). The pipeline swaps states directly - no Forge break event,
+     * no vanilla drop or orb - so this records the pending and produces the
+     * products itself, in the same call stack, exactly like a player break's
+     * record-then-spawn ordering: the pending exists before any item joins, so
+     * {@link #scoopBlockDrop} claims each drop at its own position, and the
+     * experience goes straight to the attacking player through
+     * {@link XpAwards} (no orb ever exists to scoop).
+     *
+     * <p>{@code kiBlocks} is the feature switch for the whole path (with it
+     * off ki destruction stays fully native: no drops, no experience); the
+     * two halves then keep their usual independent keys - items behind
+     * {@code blockDrops} and the per-attack cap, experience behind
+     * {@code blockExperience} and {@code doTileDrops}. The drop context names
+     * the attacking player as the destroying entity but carries no tool, so a
+     * ki blast never silk-touches anything.</p>
+     *
+     * @param alreadyDropped blocks this attack has already produced drops for
+     * @return the updated cap counter for the caller to carry
+     */
+    public static int scoopKiBlock(
+            ServerLevel level, BlockPos pos, BlockState before, ServerPlayer player, int alreadyDropped) {
+        QuickLootConfig.Server config = QuickLootConfig.SERVER;
+        if (!config.enabled.get() || !config.kiBlocks.get()) {
+            return alreadyDropped;
+        }
+        boolean awardXp = config.blockExperience.get()
+                && level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS);
+        boolean insertItems = config.blockDrops.get()
+                && alreadyDropped < config.kiBlocksMaxDrops.get();
+        if (!insertItems && !awardXp) {
+            return alreadyDropped;
+        }
+        PendingBreak pending = new PendingBreak(
+                player, level, pos, level.getGameTime(), insertItems, awardXp);
+        PENDING_BREAKS.add(pending);
+        if (awardXp) {
+            int value = before.getExpDrop(level, level.random, pos, 0, 0);
+            if (value > 0) {
+                XpAwards.award(player, value);
+                pending.xp += value;
+            }
+        }
+        if (insertItems) {
+            Block.dropResources(before, level, pos, null, player, ItemStack.EMPTY);
+            return alreadyDropped + 1;
+        }
+        return alreadyDropped;
+    }
+
+    /**
      * Flushes every pending break once the tick it ran in is over: by then
      * the break's items and orb - spawned inside the break's own call stack -
      * have all been claimed, so one Loot Journal notification per pending
@@ -606,10 +659,21 @@ public final class DropEvents {
         if (event.phase != TickEvent.Phase.END || PENDING_BREAKS.isEmpty()) {
             return;
         }
+        // One notification per player for the tick: a ki blast records
+        // hundreds of pendings (issue #29), and one tick of one player's
+        // blocks belongs in one Loot Journal entry anyway.
+        Map<ServerPlayer, PendingBreak> merged = new LinkedHashMap<>();
         for (PendingBreak pending : PENDING_BREAKS) {
-            InsertNotifier.send(pending.player, pending.notifications, pending.xp);
+            PendingBreak bucket = merged.get(pending.player);
+            if (bucket == null) {
+                merged.put(pending.player, pending);
+            } else {
+                bucket.notifications.addAll(pending.notifications);
+                bucket.xp += pending.xp;
+            }
         }
         PENDING_BREAKS.clear();
+        merged.forEach((player, bucket) -> InsertNotifier.send(player, bucket.notifications, bucket.xp));
     }
 
     /**
