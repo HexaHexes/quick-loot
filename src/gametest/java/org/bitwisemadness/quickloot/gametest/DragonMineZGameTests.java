@@ -43,8 +43,14 @@ public final class DragonMineZGameTests {
     private DragonMineZGameTests() {
     }
 
-    /** A ki-destroyed block drops into the attacker, awards its XP and toasts once. */
-    @GameTest(template = "empty")
+    /**
+     * A ki-destroyed block drops into the attacker, awards its XP and toasts
+     * once. Own batch: the ki suite writes config keys, and Forge's live
+     * config reload (triggered by those writes on the watcher thread) races
+     * other tests' reads - batches run sequentially, so this churn can no
+     * longer land inside another test's body.
+     */
+    @GameTest(template = "empty", batch = "quickloot_ki_insert")
     public static void kiDestroyedBlocksInsertAndAward(GameTestHelper helper) {
         ServerPlayer attacker = TestSupport.join(helper, "ki-drops");
         var level = helper.getLevel();
@@ -79,7 +85,7 @@ public final class DragonMineZGameTests {
      * block is destroyed in every phase either way, because that is DMZ's own
      * pipeline doing the work.
      */
-    @GameTest(template = "empty")
+    @GameTest(template = "empty", batch = "quickloot_ki_keys")
     public static void kiKeysFlipBehaviour(GameTestHelper helper) {
         ServerPlayer attacker = TestSupport.join(helper, "ki-keys");
         var level = helper.getLevel();
@@ -131,7 +137,7 @@ public final class DragonMineZGameTests {
     }
 
     /** One attack may only produce {@code kiBlocksMaxDrops} worth of drops; the rest destroys natively. */
-    @GameTest(template = "empty")
+    @GameTest(template = "empty", batch = "quickloot_ki_cap")
     public static void kiDropCapBoundsOneAttack(GameTestHelper helper) {
         ServerPlayer attacker = TestSupport.join(helper, "ki-cap");
         var level = helper.getLevel();
@@ -169,7 +175,7 @@ public final class DragonMineZGameTests {
      * player as its entity, which is the gate the ordinary kill pipeline keys
      * on - so a ki kill's loot routes through quick-loot with no seam at all.
      */
-    @GameTest(template = "empty")
+    @GameTest(template = "empty", batch = "quickloot_ki_kill")
     public static void kiblastKillRoutesThroughTheKillPipeline(GameTestHelper helper) {
         ServerPlayer killer = TestSupport.join(helper, "ki-killer");
         var level = helper.getLevel();
