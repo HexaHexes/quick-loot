@@ -15,12 +15,14 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDropsEvent;
@@ -543,20 +545,25 @@ public final class DropEvents {
         }
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onBlockBreak(BlockEvent.BreakEvent event) {
         handleBlockBreak(event);
     }
 
     /**
      * Records what a player break may take so {@link #onEntityJoin} can claim
-     * its products. Forge fires the break event before the break exists - the
-     * drops and the experience orb are spawned later in the same call stack,
-     * and Forge hands over no drop list - so nothing is inserted here; the
-     * pending just remembers the breaker, the spot and the two independently
-     * gated halves (issue #13): items ride {@code blockDrops}, XP rides
-     * {@code blockExperience}, and with both off (or master off) the break is
-     * left entirely alone.
+     * its products. Forge hands over no drop list, and a break's products
+     * appear at two moments: vanilla spawns the drops and the experience orb
+     * later in the same call stack, while other mods pop bonus products from
+     * their own break listeners - Apotheosis' Boon of the Earth rolls its ore
+     * from a LOW-priority listener through {@code Block.popResource}
+     * (issue #31), whose item joins before a LOWEST-priority record would
+     * exist. Running at {@link EventPriority#HIGHEST} puts the pending ahead
+     * of every listener so both shapes are claimed; nothing is inserted here,
+     * the pending just remembers the breaker, the spot and the two
+     * independently gated halves (issue #13): items ride {@code blockDrops},
+     * XP rides {@code blockExperience}, and with both off (or master off) the
+     * break is left entirely alone.
      *
      * <p>The XP half mirrors the gates {@code popExperience} applies when it
      * runs: with {@code doTileDrops} off vanilla spawns no orb, and during a
@@ -566,9 +573,19 @@ public final class DropEvents {
      * it is off no item ever joins and there is simply nothing to claim.</p>
      *
      * <p>The event is never mutated or canceled - canceling it would prevent
-     * the break itself. Running at {@link EventPriority#LOWEST} with the
-     * default {@code receiveCanceled = false} means pre-canceled breaks
-     * (adventure mode, spectators) never record a pending at all.</p>
+     * the break itself. The default {@code receiveCanceled = false} still
+     * skips pre-canceled breaks (adventure mode, spectators, protection mods
+     * cancelling before delivery); a break canceled <em>after</em> this
+     * handler leaves a pending that expires unused at tick end, which is
+     * harmless - a canceled break spawns nothing at that position, and the
+     * empty flush sends nothing.</p>
+     *
+     * <p>The breaker is resolved behind a fake when the event carries one:
+     * Apotheosis' Chainsaw fells extra logs through a FakePlayer built from
+     * the owner's UUID (issue #31), and crediting that fake's throwaway
+     * inventory would swallow the drops. A fake belonging to nobody (machine
+     * breaks, the default profile) resolves to nothing and leaves the break
+     * to vanilla.</p>
      */
     public static void handleBlockBreak(BlockEvent.BreakEvent event) {
         QuickLootConfig.Server config = QuickLootConfig.SERVER;
@@ -585,7 +602,14 @@ public final class DropEvents {
         if (!insertItems && !awardXp) {
             return;
         }
-        if (!(event.getPlayer() instanceof ServerPlayer player)) {
+        // Apotheosis' Chainsaw breaks extra logs through a FakePlayer built
+        // from the owner's UUID (issue #31); resolve the player behind it or
+        // the drops would be swallowed by the fake's throwaway inventory.
+        Player breaker = event.getPlayer();
+        if (breaker instanceof FakePlayer) {
+            breaker = level.getServer().getPlayerList().getPlayer(breaker.getUUID());
+        }
+        if (!(breaker instanceof ServerPlayer player)) {
             return;
         }
         PENDING_BREAKS.add(new PendingBreak(

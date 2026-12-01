@@ -1,5 +1,6 @@
 package org.bitwisemadness.quickloot.gametest;
 
+import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import dev.betterparty.api.v1.settings.BetterPartyAddonSettings;
 import dev.ftb.mods.ftblibrary.icon.Color4I;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -31,10 +33,13 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.common.util.FakePlayer;
+import net.minecraftforge.common.util.FakePlayerFactory;
 import net.minecraftforge.event.entity.living.LivingDropsEvent;
 import net.minecraftforge.event.entity.living.LivingExperienceDropEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import org.bitwisemadness.quickloot.QuickLoot;
@@ -69,6 +74,24 @@ public final class QuickLootGameTests {
 
     private QuickLootGameTests() {
     }
+
+    /**
+     * One-shot stand-in for a mod that pops a product from its own break
+     * listener (Apotheosis' Boon of the Earth, issue #31): registered once on
+     * first use and inert unless a test has parked a position here, so no
+     * listener-removal API is needed and every other test's breaks no-op.
+     */
+    private static volatile ServerLevel earlySpawnerLevel;
+    private static volatile BlockPos earlySpawnerPos;
+    private static boolean earlySpawnerRegistered;
+
+    private static final Consumer<BlockEvent.BreakEvent> EARLY_PRODUCT_SPAWNER = event -> {
+        ServerLevel level = earlySpawnerLevel;
+        BlockPos pos = earlySpawnerPos;
+        if (level != null && pos != null) {
+            level.addFreshEntity(itemAt(level, pos, new ItemStack(Items.DIAMOND)));
+        }
+    };
 
     /** The mod is loaded and the empty structure template resolves. */
     @GameTest(template = "empty")
@@ -134,6 +157,86 @@ public final class QuickLootGameTests {
         } finally {
             config.enabled.set(wasEnabled);
         }
+        helper.succeed();
+    }
+
+    /**
+     * A product another mod pops while the break event is still firing must
+     * be claimed like any other break product: Apotheosis' Boon of the Earth
+     * rolls its ore from a LOW-priority listener through
+     * {@code Block.popResource} (issue #31), so the pending has to exist
+     * before any listener runs - which is why the record sits at HIGHEST. The
+     * stand-in listener here runs at NORMAL, one priority above where the
+     * boon sits: with the old LOWEST record the join would find no pending
+     * and the diamond would reach the ground.
+     */
+    @GameTest(template = "empty")
+    public static void productSpawnedDuringTheBreakEventIsClaimed(GameTestHelper helper) {
+        ServerPlayer breaker = TestSupport.join(helper, "early-product");
+        var level = helper.getLevel();
+        BlockPos abs = helper.absolutePos(BlockPos.ZERO);
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.enabled.get() && config.blockDrops.get(),
+                "the test assumes the block keys default on");
+
+        // Registered once for the run and inert behind the position flag, so
+        // no listener-removal API is needed and other tests' breaks no-op.
+        earlySpawnerLevel = level;
+        earlySpawnerPos = abs;
+        try {
+            if (!earlySpawnerRegistered) {
+                MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                        BlockEvent.BreakEvent.class, EARLY_PRODUCT_SPAWNER);
+                earlySpawnerRegistered = true;
+            }
+            MinecraftForge.EVENT_BUS.post(new BlockEvent.BreakEvent(
+                    level, abs, Blocks.STONE.defaultBlockState(), breaker));
+        } finally {
+            earlySpawnerPos = null;
+            earlySpawnerLevel = null;
+        }
+
+        TestSupport.check(TestSupport.countItem(breaker, Items.DIAMOND) == 1,
+                "a product spawned while the break event fires must be claimed");
+        TestSupport.check(TestSupport.entitiesNear(helper, ItemEntity.class).isEmpty(),
+                "the claimed product must never reach the world");
+
+        TestSupport.endServerTick(level.getServer());
+        List<InsertedPayload> toasts = TestSupport.drainInserted(breaker);
+        TestSupport.check(toasts.size() == 1, "exactly one toast packet per early product");
+        helper.succeed();
+    }
+
+    /**
+     * A break posted with a FakePlayer carrying an online player's UUID -
+     * the shape Apotheosis' Chainsaw uses for its extra tree logs (issue
+     * #31) - must credit that player: the drops land in their inventory,
+     * never in the fake's throwaway one and never in the world, and the
+     * flush toasts them once.
+     */
+    @GameTest(template = "empty")
+    public static void fakePlayerBreakProductsReachTheRealPlayer(GameTestHelper helper) {
+        ServerPlayer owner = TestSupport.join(helper, "chain-owner");
+        var level = helper.getLevel();
+        BlockPos abs = helper.absolutePos(BlockPos.ZERO);
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.enabled.get() && config.blockDrops.get(),
+                "the test assumes the block keys default on");
+
+        FakePlayer fake = FakePlayerFactory.get(level,
+                new GameProfile(owner.getUUID(), owner.getGameProfile().getName()));
+        MinecraftForge.EVENT_BUS.post(new BlockEvent.BreakEvent(
+                level, abs, Blocks.OAK_LOG.defaultBlockState(), fake));
+        level.addFreshEntity(itemAt(level, abs, new ItemStack(Items.OAK_LOG, 3)));
+
+        TestSupport.check(TestSupport.countItem(owner, Items.OAK_LOG) == 3,
+                "a fake-player break's products must reach the real player");
+        TestSupport.check(TestSupport.entitiesNear(helper, ItemEntity.class).isEmpty(),
+                "the products must never reach the world");
+
+        TestSupport.endServerTick(level.getServer());
+        List<InsertedPayload> toasts = TestSupport.drainInserted(owner);
+        TestSupport.check(toasts.size() == 1, "exactly one toast packet for the fake break");
         helper.succeed();
     }
 
