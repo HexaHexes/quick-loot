@@ -28,6 +28,7 @@ import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
@@ -157,6 +158,33 @@ public final class QuickLootGameTests {
         } finally {
             config.enabled.set(wasEnabled);
         }
+        helper.succeed();
+    }
+
+    /**
+     * A real break with a silk-touch pickaxe inserts the ore block itself and
+     * awards no block XP (issue #33): Forge seeds the break event's exp from
+     * the held tool and vanilla computes the drops with it, so quick-loot must
+     * keep passing those computed results through untouched.
+     */
+    @GameTest(template = "empty")
+    public static void silkTouchBreakInsertsTheBlockAndNoXp(GameTestHelper helper) {
+        ServerPlayer miner = TestSupport.join(helper, "silk-miner");
+        miner.setGameMode(GameType.SURVIVAL);
+        ItemStack silkPick = new ItemStack(Items.DIAMOND_PICKAXE);
+        silkPick.enchant(Enchantments.SILK_TOUCH, 1);
+        miner.getInventory().items.set(miner.getInventory().selected, silkPick);
+        helper.setBlock(BlockPos.ZERO, Blocks.DIAMOND_ORE);
+        long xpBefore = miner.totalExperience;
+
+        boolean broken = miner.gameMode.destroyBlock(helper.absolutePos(BlockPos.ZERO));
+        TestSupport.check(broken, "the diamond ore must break");
+        TestSupport.check(TestSupport.countItem(miner, Items.DIAMOND_ORE) == 1,
+                "silk touch: the drop must be the ore block itself");
+        TestSupport.check(TestSupport.countItem(miner, Items.DIAMOND) == 0,
+                "silk touch: no raw diamonds may be produced");
+        TestSupport.check(miner.totalExperience == xpBefore,
+                "silk touch: no block XP may be awarded");
         helper.succeed();
     }
 
