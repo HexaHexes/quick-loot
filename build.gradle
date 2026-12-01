@@ -5,6 +5,7 @@ plugins {
     id 'net.minecraftforge.gradle' version '[6.0,6.2)'
     id 'com.github.spotbugs' version '6.5.13'
     id 'com.diffplug.spotless' version '8.10.4'
+    id 'org.spongepowered.mixin' version '0.7.38'
 }
 
 version = mod_version
@@ -124,6 +125,13 @@ repositories {
         url = 'https://api.modrinth.com/maven'
         content { includeGroup 'maven.modrinth' }
     }
+    // SpongePowered - Mixin itself (compile-time only; Forge ships it at
+    // runtime) and its annotation processor for the DragonMine Z seam (issue #29).
+    maven {
+        name = 'SpongePowered'
+        url = 'https://repo.spongepowered.org/repository/maven-public/'
+        content { includeGroup 'org.spongepowered' }
+    }
 }
 
 // Runtime closure for the GameTest run: staged into run/mods by
@@ -148,10 +156,22 @@ dependencies {
     def lightmansCurrencyFileId = '9048567'       // lightmanscurrency-1.20.1-2.0.11
     // Modrinth maven (version id, not number: 6.2.2 exists on several loaders)
     def lootJournalVersionId = 'DNQSB9mM'         // loot_journal-forge-1.20.1-6.2.2
+    // DragonMine Z (issue #29): its ki attacks need the mixin seam below, and
+    // the gametest runtime needs DMZ's mandatory dependencies staged beside it.
+    def dragonMineZVersionId = 'GTkzwpju'          // dragonminez-1.20.1-2.2.1 (the DBA pack build)
+    def geckoLibVersionId = 'l8N3pwg6'             // geckolib-forge-1.20.1-4.8.6
+    def curiosVersionId = 'IPQlZkz1'               // curios-forge-5.14.1+1.20.1
+    def terrablenderVersionId = 'IfcgopfA'         // terrablender-forge-1.20.1-3.0.1.11
 
     testImplementation platform('org.junit:junit-bom:5.10.2')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    // Forge ships Mixin at runtime; compile against it and run only the
+    // processor for annotation processing / refmap generation (issue #29: the
+    // DragonMine Z seam is this mod's first mixin).
+    compileOnly 'org.spongepowered:mixin:0.8.5'
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
 
     // Optional integrations: compile against the real APIs, never ship them.
     // Each is gated behind ModList.isLoaded in its own adapter class.
@@ -167,12 +187,16 @@ dependencies {
     compileOnly fg.deobf("curse.maven:ftb-library-forge-404465:${ftbLibraryFileId}")
     compileOnly fg.deobf("maven.modrinth:open-parties-and-claims:${opacVersion}")
     compileOnly fg.deobf("curse.maven:lightmans-currency-472521:${lightmansCurrencyFileId}")
+    // DragonMine Z: compile the adapter and its mixin seam against the real
+    // API, never ship it; the seam only loads behind ModList.isLoaded (issue #29).
+    compileOnly fg.deobf("maven.modrinth:dragonminez:${dragonMineZVersionId}")
 
     // GameTest runtime: the backpack GameTests need Sophisticated Backpacks
     // and its required Sophisticated Core; the party-adapter smoke GameTest
     // needs every party mod staged (FTB Teams hard-requires ftblibrary and
     // architectury); the wallet GameTests need Lightman's Currency. Loot
-    // Journal is client-only and never staged.
+    // Journal is client-only and never staged. The DragonMine Z GameTests
+    // stage DMZ with its three mandatory dependencies (issue #29).
     gametestMods fg.deobf("curse.maven:sophisticated-backpacks-422301:${sophisticatedBackpacksFileId}")
     gametestMods fg.deobf("curse.maven:sophisticated-core-618298:${sophisticatedCoreFileId}")
     gametestMods fg.deobf("curse.maven:better-party-1610184:${betterPartyFileId}")
@@ -181,10 +205,25 @@ dependencies {
     gametestMods fg.deobf("curse.maven:architectury-api-419699:${architecturyFileId}")
     gametestMods fg.deobf("maven.modrinth:open-parties-and-claims:${opacVersion}")
     gametestMods fg.deobf("curse.maven:lightmans-currency-472521:${lightmansCurrencyFileId}")
+    gametestMods fg.deobf("maven.modrinth:dragonminez:${dragonMineZVersionId}")
+    gametestMods fg.deobf("maven.modrinth:geckolib:${geckoLibVersionId}")
+    gametestMods fg.deobf("maven.modrinth:curios:${curiosVersionId}")
+    gametestMods fg.deobf("maven.modrinth:terrablender:${terrablenderVersionId}")
 }
 
 test {
     useJUnitPlatform()
+}
+
+// Mixin refmap generation and config registration for the DragonMine Z seam
+// (issue #29): the annotation processor writes the refmap, `config` feeds the
+// config file to every dev run as a launch arg (the jar manifest's
+// MixinConfigs entry covers production builds), and registering at launch is
+// early enough - a mod-constructor addConfiguration lands after Mixin has
+// already prepared its config list.
+mixin {
+    add sourceSets.main, "quick_loot.refmap.json"
+    config "quickloot-dmz.mixins.json"
 }
 
 // --- GameTest harness -------------------------------------------------------
@@ -233,7 +272,7 @@ tasks.matching { it.name == 'runGameTestServer' }.configureEach {
     // with a fresh world (delete run/world) to roll a new position.
     timeout = java.time.Duration.ofMinutes(10)
 
-    def expectedTests = 28
+    def expectedTests = 32
     doLast {
         def log = file('run/logs/latest.log')
         if (!log.exists()) {
@@ -264,8 +303,13 @@ tasks.matching { it.name == 'runGameTestServer' }.configureEach {
 
 // The published jar must be the reobfuscated one consumers install, not the
 // dev jar, so the publication points at the jar task and reobfJar rewrites it
-// in place first.
+// in place first. MixinConfigs registers the DragonMine Z seam; every mixin
+// inside it uses string targets, so nothing resolves unless that mod's own
+// classes are present to transform (issue #29).
 tasks.named('jar', Jar).configure {
+    manifest {
+        attributes(['MixinConfigs': 'quickloot-dmz.mixins.json'])
+    }
     finalizedBy 'reobfJar'
 }
 

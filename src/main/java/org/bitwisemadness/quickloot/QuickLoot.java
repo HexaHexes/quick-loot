@@ -16,7 +16,10 @@ import org.slf4j.LoggerFactory;
  * inventory, with optional Sophisticated Backpacks overflow, Loot Journal
  * notifications, and party loot distribution.
  *
- * <p>No mixins anywhere: everything hangs off Forge events and payloads.</p>
+ * <p>Forge events and payloads everywhere, with one narrowly-scoped mixin
+ * (issue #29): DragonMine Z's ki terrain destruction fires no Forge event at
+ * all, so its seam is a mixin config registered from here only when that mod
+ * is loaded.</p>
  */
 @Mod(QuickLoot.MOD_ID)
 public final class QuickLoot {
