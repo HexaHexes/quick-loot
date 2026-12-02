@@ -2,11 +2,13 @@ package org.bitwisemadness.quickloot.gametest;
 
 import com.dragonminez.common.combat.util.KiTerrainDestruction;
 import com.dragonminez.common.init.MainDamageTypes;
+import com.dragonminez.common.network.C2S.ReserveFirstHotbarSlotC2S;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
@@ -22,6 +24,7 @@ import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import org.bitwisemadness.quickloot.QuickLoot;
 import org.bitwisemadness.quickloot.config.QuickLootConfig;
 import org.bitwisemadness.quickloot.loot.DropEvents;
+import org.bitwisemadness.quickloot.loot.DropInserter;
 import org.bitwisemadness.quickloot.net.InsertedPayload;
 
 /**
@@ -236,5 +239,101 @@ public final class DragonMineZGameTests {
     private static ItemEntity itemAt(ServerLevel level, BlockPos absolutePos, ItemStack stack) {
         return new ItemEntity(level, absolutePos.getX() + 0.5, absolutePos.getY() + 0.5,
                 absolutePos.getZ() + 0.5, stack);
+    }
+
+    /**
+     * DMZ's reserve-first-hotbar-slot option keeps loot out of slot 0
+     * (issue #50): with the per-player flag set exactly as DMZ's config sync
+     * writes it, a fill skips the slot, a merge into a stack already sitting
+     * there is refused, and clearing the flag flips both behaviours back -
+     * the gate is DMZ's own persisted flag, not a Quick: Loot! config key.
+     */
+    @GameTest(template = "empty", batch = "quickloot_ki_reserve")
+    public static void reservedHotbarSlotStaysOutOfTheInsertChain(GameTestHelper helper) {
+        ServerPlayer player = TestSupport.join(helper, "reserve");
+        var inventory = player.getInventory();
+        // Lightman's Currency's seasonal starting reward lands in the first
+        // free slot on join here (32 chocolate coins), so the fixture clears
+        // slot 0 to model the reserved-and-empty case.
+        inventory.items.set(0, ItemStack.EMPTY);
+        TestSupport.check(inventory.items.get(0).isEmpty(), "slot 0 must be clear before the assertions");
+        setReserved(player, true);
+        TestSupport.check(ReserveFirstHotbarSlotC2S.isReserved(player),
+                "the fixture must read as reserved through DMZ's own accessor");
+
+        var inserted = new ArrayList<ItemStack>();
+        ItemStack landing = DropInserter.insert(player, new ItemStack(Items.COBBLESTONE, 32), inserted);
+        TestSupport.check(landing.isEmpty(), "the stack must fit in the 35 visible slots");
+        TestSupport.check(inventory.items.get(0).isEmpty(),
+                "with the reservation on, a fill must never claim slot 0");
+        TestSupport.check(TestSupport.countItem(player, Items.COBBLESTONE) == 32,
+                "the stack must land in the other slots");
+
+        // A stack already in the reserved slot must not grow either: the
+        // reservation is about the slot staying clear for ki, so even the
+        // merge pass DMZ's vanilla pickup would allow is refused here.
+        inventory.items.set(0, new ItemStack(Items.COBBLESTONE, 16));
+        inserted.clear();
+        landing = DropInserter.insert(player, new ItemStack(Items.COBBLESTONE, 8), inserted);
+        TestSupport.check(landing.isEmpty(), "the second stack must fit elsewhere");
+        TestSupport.check(inventory.items.get(0).getCount() == 16,
+                "with the reservation on, a merge must never grow the stack in slot 0");
+
+        // Clearing DMZ's flag hands slot 0 back to the ordinary chain.
+        setReserved(player, false);
+        inserted.clear();
+        landing = DropInserter.insert(player, new ItemStack(Items.COBBLESTONE, 8), inserted);
+        TestSupport.check(landing.isEmpty() && inventory.items.get(0).getCount() == 24,
+                "with the reservation off, the same merge must reach slot 0 again");
+        helper.succeed();
+    }
+
+    /**
+     * With the reservation on and every other main slot full, the whole
+     * stack comes back as the remainder - slot 0 stays empty and nothing is
+     * destroyed - and clearing the flag lets the same stack land in slot 0,
+     * proving the remainder was the reservation's doing.
+     */
+    @GameTest(template = "empty", batch = "quickloot_ki_reserve")
+    public static void reservedSlotSurvivesAFullInventory(GameTestHelper helper) {
+        ServerPlayer player = TestSupport.join(helper, "reserve-full");
+        var inventory = player.getInventory();
+        for (int slot = 1; slot < inventory.items.size(); slot++) {
+            inventory.items.set(slot, new ItemStack(Items.STONE, 64));
+        }
+        // Same join-time Lightman's Currency reward as the test above: clear
+        // it so the reservation - not leftover content - decides the outcome.
+        inventory.items.set(0, ItemStack.EMPTY);
+        setReserved(player, true);
+
+        var inserted = new ArrayList<ItemStack>();
+        ItemStack remaining = DropInserter.insert(player, new ItemStack(Items.COBBLESTONE, 10), inserted);
+        TestSupport.check(remaining.getCount() == 10,
+                "with slot 0 reserved and the rest full, the entire stack must come back");
+        TestSupport.check(inventory.items.get(0).isEmpty(),
+                "the reserved slot must stay empty even when it is the only room left");
+        TestSupport.check(TestSupport.countItem(player, Items.COBBLESTONE) == 0,
+                "nothing may be destroyed");
+        TestSupport.check(inserted.isEmpty(), "nothing landed, so there is nothing to notify");
+
+        setReserved(player, false);
+        remaining = DropInserter.insert(player, new ItemStack(Items.COBBLESTONE, 10), new ArrayList<>());
+        TestSupport.check(remaining.isEmpty() && inventory.items.get(0).getCount() == 10,
+                "with the reservation off, the same stack must land in slot 0");
+        helper.succeed();
+    }
+
+    /**
+     * Sets DMZ's reserve-first-hotbar-slot flag the way its config sync
+     * ({@code ReserveFirstHotbarSlotC2S}) persists it - the exact shape the
+     * packet handler writes: the boolean under the player's
+     * {@code PlayerPersisted} compound, which is what
+     * {@code ReserveFirstHotbarSlotC2S.isReserved} reads back.
+     */
+    private static void setReserved(ServerPlayer player, boolean reserved) {
+        CompoundTag root = player.getPersistentData();
+        CompoundTag data = root.getCompound("PlayerPersisted");
+        data.putBoolean(ReserveFirstHotbarSlotC2S.PLAYER_DATA_KEY, reserved);
+        root.put("PlayerPersisted", data);
     }
 }
