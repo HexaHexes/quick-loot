@@ -68,7 +68,10 @@ file into this repo verbatim as its own PR - never re-type or patch it by hand.
 
 ## Build environment
 
-- JDK 21 (`JAVA_HOME` -> JDK 21); the toolchain targets Java 21.
+- JDK 21 installed (`JAVA_HOME` -> JDK 21); the toolchain targets the line's
+  Java level - Java 21 on `neoforge-1.21.x`, Java 17 on `forge-1.20.1`
+  (issue #114). The foojay resolver in `settings.gradle` provisions a missing
+  toolchain on demand, so a runner without that level still builds.
 - The Gradle wrapper is committed. `./gradlew build` compiles,
   `./gradlew runGameTestServer` runs the GameTest server.
 - **Dependencies resolve through Maven, never local folders.** Compile-only mods use
@@ -128,9 +131,11 @@ file into this repo verbatim as its own PR - never re-type or patch it by hand.
   `neoforge-1.21.1-1.0.0-alpha.02` - no mod id, no `v` prefix, and the same
   string is the CurseForge/Modrinth version) and the jar is
   `<mod_id>-<loader line>-<version>.jar`. `build.gradle` derives the line from
-  `mod_id` + `minecraft_version`, `release.yml` derives the same line, and
-  workflow push triggers match it with the `neoforge-*` pattern - adding
-  another loader means adding its pattern to those triggers.
+  `loader_id` + `minecraft_version`, `release.yml` derives the same line, and
+  workflow push triggers carry every supported loader pattern (`neoforge-*`,
+  `forge-*`) - shared workflow files list them ALL so they stay byte-identical
+  across lines (issue #114); adding another loader means adding its pattern
+  everywhere at once.
 - Push only after checks are green **and** the user has given the go.
 - Never sweep the user's uncommitted work into a commit — commit only what is intended.
 - **Commit subjects are changelog lines.** Releases carry an auto-generated
@@ -153,6 +158,52 @@ file into this repo verbatim as its own PR - never re-type or patch it by hand.
 - **One feature or bugfix per branch:** develop each on its own feature branch and
   merge it into the default branch through a pull request with a **squash merge**.
   The PR body must detail the work done, following `.github/pull_request_template.md`.
+  Feature branches never start with a loader id (`neoforge-*`, `forge-*`): workflow
+  push triggers match branch names, so a `forge-*` PR branch runs that line's
+  version-bump and Release on the PR itself - the bump then rides the squash into
+  the default branch (seen in neoforge-mod-template #118), and in a mod repo (alpha
+  releases enabled) the Release tags the PR head instead of the merge. Prefix
+  feature branches with `fix-`, `feat-`, `port-` or similar.
+
+## Multi-line maintenance (sync by cherry-pick)
+
+Each loader line is its own branch, and the decision of record (#115) is that
+fixes flow between lines **by cherry-pick** - never by a multi-loader codebase
+(preprocessor/source-set builds) and never by a shared common module. The rules
+below are what keep cross-line maintenance workable across all lines.
+
+- **A fix lands as a PR on the line the bug was found on.** Squash-merge as
+  usual; the squash commit is the portable unit.
+- **Port it to sibling lines by cherry-pick:** `git cherry-pick -x <squash-sha>`,
+  as its own PR per sibling line, same title, both PR numbers cross-referenced
+  in the body. Squashes are single commits, so picks are clean by construction.
+- **When a pick conflicts or the fix touches loader glue, port manually** -
+  cross-reference both PRs, and never leave a sibling line silently unfixed:
+  either the pick lands or an issue records why the fix cannot exist there.
+- **Files that must stay byte-identical across lines** (so picks apply
+  cleanly): the shared workflows (union loader triggers), this file (verbatim
+  pulls), `.gitattributes`, `.github/scripts/stable-baseline.sh`, the
+  `gradle.properties` key set (values differ per line - `loader_id`,
+  versions, Java level - keys never), the `settings.gradle` comment, README
+  structure. Rule of thumb: a file that differs between lines without a
+  loader/version reason is drift - fix it before it costs a conflicted pick.
+- **Loader glue diverges by design - isolate it:** `build.gradle` (moddev vs
+  ForgeGradle), loader API packages (`net.neoforged.*` vs `net.minecraftforge.*`),
+  version-specific MC API code (components vs NBT, attachments vs capabilities),
+  `neoforge.mods.toml` vs `mods.toml`. Keep loader-specific code in
+  identifiable classes/packages; a business-logic fix should rarely need to
+  touch them.
+- **Release numbers match across lines.** Every loader line and MC version of
+  the same mod ships the same numbers: when one line releases 1.1.1, the
+  others release 1.1.1 too (ruling #126 - superseding the old "versions are
+  per line" independence; tags still embed the loader line, so nothing
+  collides). Each line still auto-bumps on its own merges, so the numbers are
+  kept in step by cutting the same channel on every line as content lands -
+  identical content must never ship as different numbers on two lines (the
+  2026-12-01 drift: the same change released as 1.1.1-alpha.01 on one line and
+  1.1.0-alpha.07 on the other).
+- **Template pulls stay template pulls.** Parity PRs go to every line
+  individually and are never bundled with fix or port work.
 
 ## House style
 
@@ -367,9 +418,9 @@ The org's approved rewrite of record is `tensura-jade` PR #27
   started by the default `GITHUB_TOKEN`, `release.yml` dispatches `publish.yml`,
   `modrinth.yml` and `curseforge.yml` (whichever a repo ships) directly after
   tagging - the `release: published` trigger only covers releases made by hand.
-  When promoting the file into a repo, edit the two
-  env lines at the top: the Minecraft version and the loader names (Modrinth's
-  lowercase forms: `neoforge`, `forge`).
+  The Minecraft version and loader names derive from the tag's
+  `gradle.properties` (`minecraft_version` + `loader_id`, issue #112), so there
+  are no env lines to edit when promoting the file into a line or repo.
 - CurseForge publishing (`curseforge.yml`) is **deferred** until the mod has a CurseForge
   listing and the `CURSEFORGE_PROJECT_ID` / `CURSEFORGE_API_KEY` secrets. Do not add it
   speculatively.

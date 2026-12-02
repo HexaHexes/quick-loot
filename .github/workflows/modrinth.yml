@@ -133,19 +133,30 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name || inputs.tag }}
 
-      # Game version and loader derive from gradle.properties (loader_id +
-      # minecraft_version, #112) like every other loader value - promoting
-      # this file into a line or repo needs no edits, and loader_id's values
-      # are already Modrinth's lowercase forms ("neoforge", "forge").
+      # Game version and loader come from the release's own tag first: the
+      # <loader>-<mc>-<version> shape carries both, so the release's name
+      # governs its metadata even if a tag was ever hand-created or
+      # mis-targeted (issue #125 - gradle.properties at the tag's checkout is
+      # only right when the tag points at the right line). Legacy v<version>
+      # tags fall back to gradle.properties (loader_id + minecraft_version,
+      # #112), whose loader_id values are already Modrinth's lowercase forms
+      # ("neoforge", "forge").
       - name: Derive the platform metadata
         id: platform
         if: steps.channel.outputs.publish == 'true' && steps.config.outputs.configured == 'true'
         run: |
           set -euo pipefail
-          MINECRAFT_VERSION=$(grep '^minecraft_version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]' || true)
-          LOADER_ID=$(grep '^loader_id=' gradle.properties | cut -d= -f2 | tr -d '[:space:]' || true)
+          MINECRAFT_VERSION=""
+          LOADER_ID=""
+          if [[ "$RELEASE_TAG" =~ ^([a-z]+)-([0-9]+\.[0-9.]+)- ]]; then
+            LOADER_ID="${BASH_REMATCH[1]}"
+            MINECRAFT_VERSION="${BASH_REMATCH[2]}"
+          else
+            MINECRAFT_VERSION=$(grep '^minecraft_version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]' || true)
+            LOADER_ID=$(grep '^loader_id=' gradle.properties | cut -d= -f2 | tr -d '[:space:]' || true)
+          fi
           if [ -z "$MINECRAFT_VERSION" ] || [ -z "$LOADER_ID" ]; then
-            echo "::error::gradle.properties at $RELEASE_TAG must define minecraft_version and loader_id (neoforge-mod-template #112); this tag predates the key."
+            echo "::error::Neither $RELEASE_TAG nor gradle.properties at the tag's checkout defines loader and game version (neoforge-mod-template #112); this tag predates the keys."
             exit 1
           fi
           echo "minecraft version: $MINECRAFT_VERSION"

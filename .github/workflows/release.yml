@@ -146,7 +146,13 @@ jobs:
             *-alpha*|*-beta*) PRERELEASE="--prerelease" ;;
           esac
 
+          # --target anchors the tag to this run's commit. Without it GitHub
+          # resolves the tag against the default branch: a secondary line's
+          # release would tag the wrong line's commit, and the publish
+          # workflows - which read the tag's checkout - would then derive
+          # loader and game version for the wrong platform (issue #125).
           gh release create "$TAG" "$JAR" \
+            --target "$GITHUB_SHA" \
             --title "$TAG" \
             --generate-notes \
             $PRERELEASE
