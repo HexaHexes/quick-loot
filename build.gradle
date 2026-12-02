@@ -156,6 +156,10 @@ dependencies {
     def lightmansCurrencyFileId = '9048567'       // lightmanscurrency-1.20.1-2.0.11
     // Modrinth maven (version id, not number: 6.2.2 exists on several loaders)
     def lootJournalVersionId = 'DNQSB9mM'         // loot_journal-forge-1.20.1-6.2.2
+    // The 7.x API comes from CurseMaven instead so the two pins are distinct
+    // Gradle modules: same group:name twice would collide under conflict
+    // resolution and silently drop one jar (issue #52).
+    def lootJournalModernFileId = '9938458'       // loot_journal-7.0.0-1.20.1-forge (project 700723)
     // DragonMine Z (issue #29): its ki attacks need the mixin seam below, and
     // the gametest runtime needs DMZ's mandatory dependencies staged beside it.
     def dragonMineZVersionId = 'GTkzwpju'          // dragonminez-1.20.1-2.2.1 (the DBA pack build)
@@ -178,6 +182,7 @@ dependencies {
     compileOnly fg.deobf("curse.maven:sophisticated-backpacks-422301:${sophisticatedBackpacksFileId}")
     compileOnly fg.deobf("curse.maven:sophisticated-core-618298:${sophisticatedCoreFileId}")
     compileOnly fg.deobf("maven.modrinth:loot-journal:${lootJournalVersionId}")
+    compileOnly fg.deobf("curse.maven:loot-journal-700723:${lootJournalModernFileId}")
     compileOnly fg.deobf("curse.maven:better-party-1610184:${betterPartyFileId}")
     compileOnly fg.deobf("curse.maven:ftb-teams-404468:${ftbTeamsFileId}")
     // TeamEvent lives in architectury-api (FTB Teams hard-requires it) and
