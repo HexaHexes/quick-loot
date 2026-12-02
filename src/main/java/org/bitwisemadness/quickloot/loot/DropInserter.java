@@ -4,9 +4,11 @@ import java.util.List;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.fml.ModList;
+import net.minecraftforge.items.IItemHandler;
 import net.minecraftforge.items.ItemHandlerHelper;
 import net.minecraftforge.items.wrapper.PlayerMainInvWrapper;
 import org.bitwisemadness.quickloot.compat.BackpackIntegration;
+import org.bitwisemadness.quickloot.compat.DragonMineZIntegration;
 import org.bitwisemadness.quickloot.compat.LightmansCurrencyIntegration;
 import org.bitwisemadness.quickloot.config.QuickLootConfig;
 
@@ -16,8 +18,10 @@ import org.bitwisemadness.quickloot.config.QuickLootConfig;
  * Sophisticated Backpacks (their pickup and magnet upgrades claim what their
  * rules allow), then an offhand that already holds a matching stack (issue
  * #35), then the 36 main inventory slots (merge into existing stacks first,
- * then empty slots - pickup semantics). Whatever remains is returned for the
- * caller to leave in the world; nothing is ever destroyed.
+ * then empty slots - pickup semantics) - minus DragonMine Z's reserved first
+ * hotbar slot while that per-player option is on (issue #50). Whatever
+ * remains is returned for the caller to leave in the world; nothing is ever
+ * destroyed.
  */
 public final class DropInserter {
 
@@ -66,8 +70,7 @@ public final class DropInserter {
         stack = routeToOffhand(player, stack);
         ItemStack remaining = stack.isEmpty()
                 ? ItemStack.EMPTY
-                : ItemHandlerHelper.insertItemStacked(
-                        new PlayerMainInvWrapper(player.getInventory()), stack.copy(), false);
+                : insertMainInventory(player, stack.copy());
         if (remaining.getCount() < original) {
             inserted.setCount(original - remaining.getCount());
             insertedOut.add(inserted);
@@ -128,5 +131,69 @@ public final class DropInserter {
         offhand.grow(moved);
         stack.shrink(moved);
         return stack;
+    }
+
+    /**
+     * The main-slot stage: all 36 main slots through the usual merge-then-fill
+     * order - unless DragonMine Z's reserve-first-hotbar-slot option is on for
+     * this player, in which case slot 0 goes through a 35-slot view instead:
+     * neither merged into nor filled, because the reservation exists to keep
+     * that slot free for ki attacks and strikes (issue #50). Stricter than
+     * vanilla pickup, which would still merge into a stack sitting there.
+     * Whatever the visible slots cannot take comes back as the remainder,
+     * exactly as before - nothing is destroyed.
+     */
+    private static ItemStack insertMainInventory(ServerPlayer player, ItemStack stack) {
+        PlayerMainInvWrapper inventory = new PlayerMainInvWrapper(player.getInventory());
+        if (DragonMineZIntegration.reservesFirstHotbarSlot(player)) {
+            return ItemHandlerHelper.insertItemStacked(new ReservedSlotWrapper(inventory), stack, false);
+        }
+        return ItemHandlerHelper.insertItemStacked(inventory, stack, false);
+    }
+
+    /**
+     * The main inventory without its first slot: view slot {@code i} is
+     * delegate slot {@code i + 1}, so the reserved hotbar slot is outside
+     * the handler entirely - the insert helper can neither see it to fill it
+     * nor see it to merge into it. Only constructed when DMZ's reservation is
+     * on for the inserting player.
+     */
+    private static final class ReservedSlotWrapper implements IItemHandler {
+
+        private final PlayerMainInvWrapper delegate;
+
+        private ReservedSlotWrapper(PlayerMainInvWrapper delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public int getSlots() {
+            return delegate.getSlots() - 1;
+        }
+
+        @Override
+        public ItemStack getStackInSlot(int slot) {
+            return delegate.getStackInSlot(slot + 1);
+        }
+
+        @Override
+        public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            return delegate.insertItem(slot + 1, stack, simulate);
+        }
+
+        @Override
+        public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            return delegate.extractItem(slot + 1, amount, simulate);
+        }
+
+        @Override
+        public int getSlotLimit(int slot) {
+            return delegate.getSlotLimit(slot + 1);
+        }
+
+        @Override
+        public boolean isItemValid(int slot, ItemStack stack) {
+            return delegate.isItemValid(slot + 1, stack);
+        }
     }
 }

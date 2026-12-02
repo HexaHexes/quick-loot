@@ -29,9 +29,10 @@ wallet insert.
   party-leader settings page, issue #21) may import `dev.betterparty` client
   types - and nothing else may.
 
-**Test:** `./gradlew runGameTestServer` — `QuickLootGameTests` +
-`LightmansCurrencyGameTests` + `SophisticatedBackpackGameTests` (28 tests).
-`expectedTests = 28` in `build.gradle`
+**Test:** `./gradlew runGameTestServer` - `QuickLootGameTests` +
+`LightmansCurrencyGameTests` + `SophisticatedBackpackGameTests` +
+`OffhandStackingGameTests` + `DragonMineZGameTests` (42 tests).
+`expectedTests = 42` in `build.gradle`
 must match the `@GameTest` count. JUnit (`src/test`) covers the pure party
 matrix and the override parser; GameTests cover everything that needs a
 live server.

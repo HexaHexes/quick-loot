@@ -1,9 +1,11 @@
 package org.bitwisemadness.quickloot.compat;
 
+import com.dragonminez.common.network.C2S.ReserveFirstHotbarSlotC2S;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.fml.ModList;
 import org.bitwisemadness.quickloot.loot.DropEvents;
@@ -46,5 +48,21 @@ public final class DragonMineZIntegration {
             return alreadyDropped;
         }
         return DropEvents.scoopKiBlock(level, pos, before, player, alreadyDropped);
+    }
+
+    /**
+     * Whether DragonMine Z's reserve-first-hotbar-slot option is on for this
+     * player (its config screen toggles the setting, which arrives through
+     * {@code ReserveFirstHotbarSlotC2S} and persists per player). The
+     * {@code ModList} gate runs first and short-circuits, so DMZ's class
+     * never resolves when the mod is absent - the same contract as
+     * {@link #onKiBlockDestroyed}. The insert chain uses it to keep loot out
+     * of the slot DMZ reserves for ki attacks and strikes (issue #50).
+     *
+     * @param player the player the loot would be inserted for
+     * @return {@code true} when slot 0 of the hotbar is reserved
+     */
+    public static boolean reservesFirstHotbarSlot(Player player) {
+        return ModList.get().isLoaded("dragonminez") && ReserveFirstHotbarSlotC2S.isReserved(player);
     }
 }
