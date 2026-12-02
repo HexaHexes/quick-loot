@@ -14,6 +14,10 @@ modId = "${mod_id}"
 version = "${mod_version}"
 displayName = "${mod_name}"
 authors = "${mod_authors}"
+# Server-authoritative: MATCH_VERSION (the default) flags the mod on the
+# connection screen when the server has it and the client does not;
+# IGNORE_SERVER_VERSION is Forge's setting for a mod players need not install.
+displayTest = "IGNORE_SERVER_VERSION"
 description = '''${mod_description}'''
 
 [modproperties.${mod_id}]
