@@ -178,6 +178,15 @@ jobs:
           echo "new mod_version: $NEW_VERSION"
           echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
           echo "branch=version-bump/$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          # The pre-bump tip of the dispatched line: this step's HEAD is the
+          # ref the dispatcher chose, and ci.yml's version guards diff against
+          # it on the dispatch path, where there is no pull_request base.sha
+          # (issue #123).
+          echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # The line's own current version, read from this checkout - not from
+          # the default branch's file, which is a different line's number on a
+          # multi-line repo (issue #123).
+          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
 
       - name: Branch, commit and push
         env:
@@ -216,16 +225,20 @@ jobs:
           GH_TOKEN: ${{ secrets.BUMP_PR_TOKEN || github.token }}
           NEW_VERSION: ${{ steps.version.outputs.version }}
           BRANCH: ${{ steps.version.outputs.branch }}
+          CURRENT: ${{ steps.version.outputs.current }}
+          LINE: ${{ github.ref_name }}
           BUMP: ${{ inputs.bump }}
           CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
 
-          # Resolve the default branch instead of hardcoding master/main, so this
-          # workflow is correct in any repo regardless of its branch naming.
-          DEFAULT_BRANCH="${{ github.event.repository.default_branch }}"
-
-          CURRENT=$(git show "origin/$DEFAULT_BRANCH:gradle.properties" | grep '^mod_version=' | cut -d= -f2 | tr -d '[:space:]')
+          # The PR targets the line this dispatch ran on. version-bump.yml only
+          # triggers on workflow_dispatch, so github.ref_name IS the line the
+          # dispatcher chose - never the repository's default branch, which on a
+          # multi-line repo would open every secondary line's bump against the
+          # wrong base (CONFLICTING on the diverged gradle.properties keys,
+          # issue #123). CURRENT comes from the version step's checkout of that
+          # same line for the same reason.
 
           cat > body.md <<EOF
           ## Changeset
@@ -263,7 +276,7 @@ jobs:
           labelled on its own PR; the magnitude rule reads merged PRs, not this one.
           EOF
 
-          URL=$(gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" \
+          URL=$(gh pr create --base "$LINE" --head "$BRANCH" \
             --title "Bump mod_version to $NEW_VERSION" \
             --body-file body.md)
           echo "url=$URL" >> "$GITHUB_OUTPUT"
@@ -277,6 +290,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.BUMP_PR_TOKEN || github.token }}
           BRANCH: ${{ steps.version.outputs.branch }}
+          BASE_SHA: ${{ steps.version.outputs.base }}
           BUMP_PR_TOKEN: ${{ secrets.BUMP_PR_TOKEN }}
         run: |
           set -euo pipefail
@@ -287,5 +301,9 @@ jobs:
           fi
 
           echo "::warning::No BUMP_PR_TOKEN secret, so this PR was opened with the default GITHUB_TOKEN and GitHub will not run its pull_request workflows. Dispatching ci.yml on $BRANCH instead."
-          gh workflow run ci.yml --ref "$BRANCH"
+          # base_sha is the pre-bump tip: ci.yml's version guards must diff the
+          # bump commit against it, exactly as a pull_request run would against
+          # base.sha - falling back to the default branch would compare this
+          # line against a different line (issue #123).
+          gh workflow run ci.yml --ref "$BRANCH" -f base_sha="$BASE_SHA"
           echo "Dispatched CI on $BRANCH. If the required checks do not appear within a minute, run it from the Actions tab."
