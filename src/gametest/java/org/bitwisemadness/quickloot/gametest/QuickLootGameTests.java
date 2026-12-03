@@ -106,7 +106,7 @@ public final class QuickLootGameTests {
      */
     private static volatile ServerLevel radialBreakerLevel;
     private static volatile BlockPos radialBreakerPos;
-    private static boolean radialBreakerRegistered;
+    private static volatile boolean radialBreakerRegistered;
 
     private static final Consumer<BlockEvent.BreakEvent> NEIGHBOR_BREAKER = event -> {
         ServerLevel level = radialBreakerLevel;
