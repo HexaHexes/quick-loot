@@ -44,9 +44,11 @@ Loot Journal pickup notifications need the mod on the client.
   wallet-screen deposits.
 - **Ki blasts mine too.** With DragonMine Z installed, blocks its ki attacks
   destroyed produce their drops and experience - gated by `drops.kiBlocks`,
-  bounded per attack by `drops.kiBlocksMaxDrops` - and land in the attacking
-  player. A ki kill's loot already rides the ordinary kill path and needs
-  nothing extra.
+  bounded per attack by `drops.kiBlocksMaxDrops`, and switchable in game with
+  the `doKiBlastDrops` gamerule (turn it off for a no-loot ruleset; the blasts
+  keep working and only the drops and experience stop) - and land in the
+  attacking player. A ki kill's loot already rides the ordinary kill path and
+  needs nothing extra.
 
 ## Party loot
 
