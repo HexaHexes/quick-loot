@@ -4,6 +4,7 @@ import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+import org.bitwisemadness.quickloot.compat.DragonMineZIntegration;
 import org.bitwisemadness.quickloot.config.QuickLootConfig;
 import org.bitwisemadness.quickloot.net.Payloads;
 import org.bitwisemadness.quickloot.party.BetterPartyAdapter;
@@ -43,6 +44,12 @@ public final class QuickLoot {
             // Before any team collects its property set (team creation and
             // world load both happen after all mod constructors) (issue #21).
             FtbTeamsAdapter.registerTeamProperties();
+        }
+        if (ModList.get().isLoaded("dragonminez")) {
+            // DMZ has no block-drop gamerule of its own, so quick-loot owns
+            // doKiBlastDrops - constructor-time, before any world builds its
+            // GameRules map, and only on launches that carry DMZ (issue #59).
+            DragonMineZIntegration.registerGameRule();
         }
         LOGGER.info("Quick: Loot! initialized");
     }

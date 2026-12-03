@@ -22,6 +22,7 @@ import net.minecraftforge.event.entity.living.LivingDropsEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import org.bitwisemadness.quickloot.QuickLoot;
+import org.bitwisemadness.quickloot.compat.DragonMineZIntegration;
 import org.bitwisemadness.quickloot.config.QuickLootConfig;
 import org.bitwisemadness.quickloot.loot.DropEvents;
 import org.bitwisemadness.quickloot.loot.DropInserter;
@@ -136,6 +137,60 @@ public final class DragonMineZGameTests {
             config.kiBlocks.set(wasKi);
             config.blockDrops.set(wasDrops);
             config.blockExperience.set(wasXp);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * The {@code doKiBlastDrops} gamerule (issue #59): with it off, a ki
+     * blast still destroys the block - that is DMZ's own pipeline, governed
+     * by its grief rules - but quick-loot produces nothing for it: no drop,
+     * no experience, no Loot Journal toast. Back on, the ordinary scoop path
+     * applies again. Own batch: the flip is level-wide, so no other ki test
+     * may run against the same level while the rule is off; the finally
+     * restores whatever it found, default {@code true}.
+     */
+    @GameTest(template = "empty", batch = "quickloot_ki_gamerule")
+    public static void kiBlastDropsGameruleGatesTheScoop(GameTestHelper helper) {
+        ServerPlayer attacker = TestSupport.join(helper, "ki-gamerule");
+        var level = helper.getLevel();
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.enabled.get() && config.blockDrops.get()
+                        && config.kiBlocks.get() && config.blockExperience.get(),
+                "the test assumes the block keys default on");
+        var rule = level.getGameRules().getRule(DragonMineZIntegration.kiBlastDropsRule());
+        TestSupport.check(rule != null, "doKiBlastDrops must be registered while DMZ is loaded");
+        boolean wasOn = rule.get();
+        try {
+            rule.set(false, level.getServer());
+            helper.setBlock(BlockPos.ZERO, Blocks.DIAMOND_ORE);
+            long xpBefore = attacker.totalExperience;
+            KiTerrainDestruction.carve(level, helper.absolutePos(BlockPos.ZERO),
+                    0.0F, 1.5F, Block.UPDATE_CLIENTS, attacker);
+            TestSupport.check(helper.getBlockState(BlockPos.ZERO).is(Blocks.AIR),
+                    "gamerule off: the blast still destroys the block");
+            TestSupport.check(TestSupport.countItem(attacker, Items.DIAMOND) == 0,
+                    "gamerule off: no drop may be produced");
+            TestSupport.check(attacker.totalExperience == xpBefore,
+                    "gamerule off: no experience may be awarded");
+            TestSupport.endServerTick(level.getServer());
+            TestSupport.check(TestSupport.drainInserted(attacker).isEmpty(),
+                    "gamerule off: no Loot Journal toast may be sent");
+
+            rule.set(true, level.getServer());
+            helper.setBlock(BlockPos.ZERO, Blocks.DIAMOND_ORE);
+            xpBefore = attacker.totalExperience;
+            KiTerrainDestruction.carve(level, helper.absolutePos(BlockPos.ZERO),
+                    0.0F, 1.5F, Block.UPDATE_CLIENTS, attacker);
+            TestSupport.check(TestSupport.countItem(attacker, Items.DIAMOND) == 1,
+                    "gamerule on: the drop must land in the attacker again");
+            TestSupport.check(attacker.totalExperience > xpBefore,
+                    "gamerule on: the experience must be awarded again");
+            TestSupport.endServerTick(level.getServer());
+            TestSupport.check(TestSupport.drainInserted(attacker).size() == 1,
+                    "gamerule on: exactly one toast must be sent again");
+        } finally {
+            rule.set(wasOn, level.getServer());
         }
         helper.succeed();
     }
