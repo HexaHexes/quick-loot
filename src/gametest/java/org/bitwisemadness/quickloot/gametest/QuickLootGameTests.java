@@ -25,6 +25,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.ExperienceOrb;
+import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -105,7 +106,7 @@ public final class QuickLootGameTests {
      */
     private static volatile ServerLevel radialBreakerLevel;
     private static volatile BlockPos radialBreakerPos;
-    private static boolean radialBreakerRegistered;
+    private static volatile boolean radialBreakerRegistered;
 
     private static final Consumer<BlockEvent.BreakEvent> NEIGHBOR_BREAKER = event -> {
         ServerLevel level = radialBreakerLevel;
@@ -355,6 +356,140 @@ public final class QuickLootGameTests {
         TestSupport.check(toasts.size() == 1, "exactly one toast packet for the radial burst");
         TestSupport.check(toasts.get(0).xp() > 0, "the toast must carry the mining experience");
         helper.succeed();
+    }
+
+    /**
+     * Radial burst on gravel (user report, issue #63): the burst removes every
+     * block of the 3x2 area in one tick, before any scheduled support check
+     * could fire, so each broken gravel must insert exactly one product -
+     * gravel, or its 10% flint roll - with nothing left on the ground and no
+     * falling block spawned. Gravel yields no mining experience, so the
+     * merged toast carries stacks only.
+     */
+    @GameTest(template = "empty")
+    public static void radialBurstInsertsSupportedGravelDrops(GameTestHelper helper) {
+        ServerPlayer miner = TestSupport.join(helper, "gravel-miner");
+        miner.setGameMode(GameType.SURVIVAL);
+        miner.getInventory().items.set(miner.getInventory().selected, new ItemStack(Items.DIAMOND_PICKAXE));
+        helper.setBlock(BlockPos.ZERO, Blocks.GRAVEL);
+        helper.setBlock(new BlockPos(1, 0, 0), Blocks.GRAVEL);
+        helper.setBlock(new BlockPos(0, 0, 1), Blocks.GRAVEL);
+        var level = helper.getLevel();
+        BlockPos abs = helper.absolutePos(BlockPos.ZERO);
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.enabled.get() && config.blockDrops.get(),
+                "the test assumes the block keys default on");
+
+        radialBreakerLevel = level;
+        radialBreakerPos = abs;
+        try {
+            if (!radialBreakerRegistered) {
+                MinecraftForge.EVENT_BUS.addListener(EventPriority.LOW, false,
+                        BlockEvent.BreakEvent.class, NEIGHBOR_BREAKER);
+                radialBreakerRegistered = true;
+            }
+            boolean broken = miner.gameMode.destroyBlock(abs);
+            TestSupport.check(broken, "the center gravel must break");
+        } finally {
+            radialBreakerPos = null;
+            radialBreakerLevel = null;
+        }
+
+        TestSupport.check(helper.getBlockState(BlockPos.ZERO).is(Blocks.AIR),
+                "the center gravel must be gone");
+        TestSupport.check(helper.getBlockState(new BlockPos(1, 0, 0)).is(Blocks.AIR),
+                "the first radial neighbor must be gone");
+        TestSupport.check(helper.getBlockState(new BlockPos(0, 0, 1)).is(Blocks.AIR),
+                "the second radial neighbor must be gone");
+        TestSupport.check(TestSupport.countItem(miner, Items.GRAVEL) + TestSupport.countItem(miner, Items.FLINT) == 3,
+                "every burst gravel must insert one product, none may reach the ground");
+        TestSupport.check(TestSupport.entitiesNear(helper, ItemEntity.class).isEmpty(),
+                "no gravel drop item entity may remain");
+        TestSupport.check(TestSupport.entitiesNear(helper, FallingBlockEntity.class).isEmpty(),
+                "burst gravel must break in place, not convert to a falling block");
+
+        // The three breaks' Loot Journal toasts merge into one at the flush.
+        TestSupport.endServerTick(level.getServer());
+        List<InsertedPayload> toasts = TestSupport.drainInserted(miner);
+        TestSupport.check(toasts.size() == 1, "exactly one toast packet for the gravel burst");
+        InsertedPayload toast = toasts.get(0);
+        TestSupport.check(toast.xp() == 0, "gravel yields no mining experience");
+        TestSupport.check(toast.stacks().stream().allMatch(stack -> stack.is(Items.GRAVEL) || stack.is(Items.FLINT)),
+                "the toast must carry only gravel products");
+        TestSupport.check(toast.stacks().stream().mapToInt(ItemStack::getCount).sum() == 3,
+                "the toast must report all three burst products");
+        helper.succeed();
+    }
+
+    /**
+     * Gravel whose support a burst break removed (user report, issue #63):
+     * vanilla defers the support check to a scheduled tick, so the burst's
+     * neighbor break under the gravel does not touch the gravel itself -
+     * two ticks later it converts to a falling block, lands on the intact
+     * floor one block down and re-forms as a block. No item ever spawns, so
+     * quick-loot correctly claims nothing from the fall: the only insert of
+     * this test is the burst's own stone drops. This is vanilla physics,
+     * identical with quick-loot uninstalled.
+     */
+    @GameTest(template = "empty")
+    public static void gravelOverBurstBrokenSupportFallsWithoutDrops(GameTestHelper helper) {
+        ServerPlayer miner = TestSupport.join(helper, "support-miner");
+        miner.setGameMode(GameType.SURVIVAL);
+        miner.getInventory().items.set(miner.getInventory().selected, new ItemStack(Items.DIAMOND_PICKAXE));
+        helper.setBlock(new BlockPos(1, 0, 0), Blocks.STONE);   // intact floor the falling gravel lands on
+        helper.setBlock(new BlockPos(0, 1, 0), Blocks.STONE);   // radial center: the player's targeted block
+        helper.setBlock(new BlockPos(1, 1, 0), Blocks.STONE);   // burst-broken support under the gravel
+        helper.setBlock(new BlockPos(0, 1, 1), Blocks.STONE);   // second burst neighbor
+        helper.setBlock(new BlockPos(1, 2, 0), Blocks.GRAVEL);  // gravel over the burst-broken support
+        var level = helper.getLevel();
+        BlockPos abs = helper.absolutePos(new BlockPos(0, 1, 0));
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.enabled.get() && config.blockDrops.get(),
+                "the test assumes the block keys default on");
+
+        radialBreakerLevel = level;
+        radialBreakerPos = abs;
+        try {
+            if (!radialBreakerRegistered) {
+                MinecraftForge.EVENT_BUS.addListener(EventPriority.LOW, false,
+                        BlockEvent.BreakEvent.class, NEIGHBOR_BREAKER);
+                radialBreakerRegistered = true;
+            }
+            boolean broken = miner.gameMode.destroyBlock(abs);
+            TestSupport.check(broken, "the center stone must break");
+        } finally {
+            radialBreakerPos = null;
+            radialBreakerLevel = null;
+        }
+
+        TestSupport.check(helper.getBlockState(new BlockPos(1, 1, 0)).is(Blocks.AIR),
+                "the burst must have broken the gravel's support");
+        TestSupport.check(helper.getBlockState(new BlockPos(1, 2, 0)).is(Blocks.GRAVEL),
+                "the gravel must still sit as a block: its support check is a scheduled tick");
+        TestSupport.check(TestSupport.countItem(miner, Items.COBBLESTONE) == 3,
+                "the burst's stone drops must insert inline");
+        TestSupport.check(TestSupport.countItem(miner, Items.GRAVEL) + TestSupport.countItem(miner, Items.FLINT) == 0,
+                "the falling gravel must not have dropped anything");
+
+        helper.runAfterDelay(20, () -> {
+            TestSupport.check(helper.getBlockState(new BlockPos(1, 1, 0)).is(Blocks.GRAVEL),
+                    "the falling gravel must re-form on the broken support's spot");
+            TestSupport.check(helper.getBlockState(new BlockPos(1, 2, 0)).is(Blocks.AIR),
+                    "the gravel must have left its original position");
+            TestSupport.check(TestSupport.countItem(miner, Items.GRAVEL) + TestSupport.countItem(miner, Items.FLINT) == 0,
+                    "a falling block never spawns an item for quick-loot to claim");
+            TestSupport.check(TestSupport.entitiesNear(helper, ItemEntity.class).isEmpty(),
+                    "no item entity may exist");
+            TestSupport.check(TestSupport.entitiesNear(helper, FallingBlockEntity.class).isEmpty(),
+                    "the falling block must have landed, not linger");
+
+            TestSupport.endServerTick(level.getServer());
+            List<InsertedPayload> toasts = TestSupport.drainInserted(miner);
+            TestSupport.check(toasts.size() == 1, "exactly one toast packet: the burst's stone drops");
+            TestSupport.check(toasts.get(0).stacks().stream().allMatch(stack -> stack.is(Items.COBBLESTONE)),
+                    "the toast must carry only the burst's stone drops, never gravel");
+            helper.succeed();
+        });
     }
 
     /**
