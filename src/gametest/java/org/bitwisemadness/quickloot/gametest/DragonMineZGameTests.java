@@ -243,10 +243,12 @@ public final class DragonMineZGameTests {
 
     /**
      * DMZ's reserve-first-hotbar-slot option keeps loot out of slot 0
-     * (issue #50): with the per-player flag set exactly as DMZ's config sync
-     * writes it, a fill skips the slot, a merge into a stack already sitting
-     * there is refused, and clearing the flag flips both behaviours back -
-     * the gate is DMZ's own persisted flag, not a Quick: Loot! config key.
+     * (issues #50, #57): with the per-player flag set exactly as DMZ's config
+     * sync writes it, a fill never claims the slot, but a merge into a
+     * non-empty matching stack already sitting there does grow it - and a
+     * non-matching stack is left alone. Clearing the flag hands slot 0 back
+     * to the ordinary chain - the gate is DMZ's own persisted flag, not a
+     * Quick: Loot! config key.
      */
     @GameTest(template = "empty", batch = "quickloot_ki_reserve")
     public static void reservedHotbarSlotStaysOutOfTheInsertChain(GameTestHelper helper) {
@@ -263,23 +265,33 @@ public final class DragonMineZGameTests {
 
         var inserted = new ArrayList<ItemStack>();
         ItemStack landing = DropInserter.insert(player, new ItemStack(Items.COBBLESTONE, 32), inserted);
-        TestSupport.check(landing.isEmpty(), "the stack must fit in the 35 visible slots");
+        TestSupport.check(landing.isEmpty(), "the stack must fit in the remaining slots");
         TestSupport.check(inventory.items.get(0).isEmpty(),
                 "with the reservation on, a fill must never claim slot 0");
         TestSupport.check(TestSupport.countItem(player, Items.COBBLESTONE) == 32,
                 "the stack must land in the other slots");
 
-        // A stack already in the reserved slot must not grow either: the
-        // reservation is about the slot staying clear for ki, so even the
-        // merge pass DMZ's vanilla pickup would allow is refused here.
+        // A matching stack already in the reserved slot grows like any other
+        // merge: the reservation stops quick loot claiming the slot, not
+        // adding to a stack the player keeps there (issue #57).
         inventory.items.set(0, new ItemStack(Items.COBBLESTONE, 16));
         inserted.clear();
         landing = DropInserter.insert(player, new ItemStack(Items.COBBLESTONE, 8), inserted);
-        TestSupport.check(landing.isEmpty(), "the second stack must fit elsewhere");
-        TestSupport.check(inventory.items.get(0).getCount() == 16,
-                "with the reservation on, a merge must never grow the stack in slot 0");
+        TestSupport.check(landing.isEmpty(), "the second stack must fit in slot 0");
+        TestSupport.check(inventory.items.get(0).getCount() == 24,
+                "with the reservation on, a merge must still grow a matching stack in slot 0");
+
+        // A non-matching stack in the reserved slot is left alone - the
+        // delegate refuses it the way vanilla merge rules would.
+        inventory.items.set(0, new ItemStack(Items.STONE, 16));
+        inserted.clear();
+        landing = DropInserter.insert(player, new ItemStack(Items.COBBLESTONE, 8), inserted);
+        TestSupport.check(landing.isEmpty(), "the cobblestone must fit elsewhere");
+        TestSupport.check(inventory.items.get(0).is(Items.STONE) && inventory.items.get(0).getCount() == 16,
+                "with the reservation on, a non-matching stack in slot 0 must be untouched");
 
         // Clearing DMZ's flag hands slot 0 back to the ordinary chain.
+        inventory.items.set(0, new ItemStack(Items.COBBLESTONE, 16));
         setReserved(player, false);
         inserted.clear();
         landing = DropInserter.insert(player, new ItemStack(Items.COBBLESTONE, 8), inserted);

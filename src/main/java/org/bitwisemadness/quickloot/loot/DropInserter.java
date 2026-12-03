@@ -136,10 +136,11 @@ public final class DropInserter {
     /**
      * The main-slot stage: all 36 main slots through the usual merge-then-fill
      * order - unless DragonMine Z's reserve-first-hotbar-slot option is on for
-     * this player, in which case slot 0 goes through a 35-slot view instead:
-     * neither merged into nor filled, because the reservation exists to keep
-     * that slot free for ki attacks and strikes (issue #50). Stricter than
-     * vanilla pickup, which would still merge into a stack sitting there.
+     * this player, in which case slot 0 becomes merge-only (issue #57): quick
+     * loot may grow a non-empty matching stack already sitting there, but an
+     * empty slot 0 is never claimed, because the reservation exists to keep
+     * that slot free for ki attacks and strikes (issue #50). A non-matching
+     * stack is untouched, exactly as vanilla merge rules would leave it.
      * Whatever the visible slots cannot take comes back as the remainder,
      * exactly as before - nothing is destroyed.
      */
@@ -152,11 +153,13 @@ public final class DropInserter {
     }
 
     /**
-     * The main inventory without its first slot: view slot {@code i} is
-     * delegate slot {@code i + 1}, so the reserved hotbar slot is outside
-     * the handler entirely - the insert helper can neither see it to fill it
-     * nor see it to merge into it. Only constructed when DMZ's reservation is
-     * on for the inserting player.
+     * The main inventory with a merge-only first slot: the view keeps all 36
+     * slots, but slot 0 refuses to be filled - an empty reserved slot stays
+     * free (issue #50) - while a non-empty stack already sitting there takes
+     * a normal merge through the delegate, matching vanilla pickup rules
+     * (issue #57). A non-matching stack is refused by the delegate as usual.
+     * Extraction from slot 0 stays blocked, as before. Only constructed when
+     * DMZ's reservation is on for the inserting player.
      */
     private static final class ReservedSlotWrapper implements IItemHandler {
 
@@ -168,32 +171,41 @@ public final class DropInserter {
 
         @Override
         public int getSlots() {
-            return delegate.getSlots() - 1;
+            return delegate.getSlots();
         }
 
         @Override
         public ItemStack getStackInSlot(int slot) {
-            return delegate.getStackInSlot(slot + 1);
+            return delegate.getStackInSlot(slot);
         }
 
         @Override
         public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
-            return delegate.insertItem(slot + 1, stack, simulate);
+            if (slot == 0 && delegate.getStackInSlot(0).isEmpty()) {
+                return stack;
+            }
+            return delegate.insertItem(slot, stack, simulate);
         }
 
         @Override
         public ItemStack extractItem(int slot, int amount, boolean simulate) {
-            return delegate.extractItem(slot + 1, amount, simulate);
+            if (slot == 0) {
+                return ItemStack.EMPTY;
+            }
+            return delegate.extractItem(slot, amount, simulate);
         }
 
         @Override
         public int getSlotLimit(int slot) {
-            return delegate.getSlotLimit(slot + 1);
+            return delegate.getSlotLimit(slot);
         }
 
         @Override
         public boolean isItemValid(int slot, ItemStack stack) {
-            return delegate.isItemValid(slot + 1, stack);
+            if (slot == 0) {
+                return !delegate.getStackInSlot(0).isEmpty();
+            }
+            return delegate.isItemValid(slot, stack);
         }
     }
 }
