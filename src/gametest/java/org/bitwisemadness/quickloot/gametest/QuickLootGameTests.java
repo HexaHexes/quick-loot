@@ -94,6 +94,33 @@ public final class QuickLootGameTests {
         }
     };
 
+    /**
+     * One-shot stand-in for Apotheosis' radial affix listener (issue #63):
+     * registered once on first use and inert unless a test has parked its
+     * centre position here, so no listener-removal API is needed and every
+     * other test's breaks no-op. The position check also plays the role of
+     * Apotheosis' {@code breakers} cascade guard - the neighbor breaks fire
+     * their own nested break events inside the same dispatch, and those carry
+     * the neighbor positions, so they fall through instead of cascading.
+     */
+    private static volatile ServerLevel radialBreakerLevel;
+    private static volatile BlockPos radialBreakerPos;
+    private static boolean radialBreakerRegistered;
+
+    private static final Consumer<BlockEvent.BreakEvent> NEIGHBOR_BREAKER = event -> {
+        ServerLevel level = radialBreakerLevel;
+        BlockPos pos = radialBreakerPos;
+        if (level == null
+                || pos == null
+                || event.getLevel() != level
+                || !pos.equals(event.getPos())
+                || !(event.getPlayer() instanceof ServerPlayer player)) {
+            return;
+        }
+        player.gameMode.destroyBlock(pos.offset(1, 0, 0));
+        player.gameMode.destroyBlock(pos.offset(0, 0, 1));
+    };
+
     /** The mod is loaded and the empty structure template resolves. */
     @GameTest(template = "empty")
     public static void mod_loads(GameTestHelper helper) {
@@ -265,6 +292,68 @@ public final class QuickLootGameTests {
         TestSupport.endServerTick(level.getServer());
         List<InsertedPayload> toasts = TestSupport.drainInserted(owner);
         TestSupport.check(toasts.size() == 1, "exactly one toast packet for the fake break");
+        helper.succeed();
+    }
+
+    /**
+     * Apotheosis' radial affix ("This tool breaks in a 3x2 area") breaks every
+     * extra block from its own LOW-priority break listener through
+     * {@code gameMode.destroyBlock} (issue #63), so each extra break re-fires
+     * {@code BreakEvent} inside the original break's dispatch and needs its
+     * own HIGHEST pending before its drops join. The stand-in listener here
+     * mirrors that exact shape: two neighboring ores break while the center
+     * event fires, and every product of all three breaks - items and
+     * experience - must insert, with nothing left in the world and one merged
+     * toast after the tick-end flush.
+     */
+    @GameTest(template = "empty")
+    public static void radialNeighborBreaksInsertEveryProduct(GameTestHelper helper) {
+        ServerPlayer miner = TestSupport.join(helper, "radial-miner");
+        miner.setGameMode(GameType.SURVIVAL);
+        miner.getInventory().items.set(miner.getInventory().selected, new ItemStack(Items.DIAMOND_PICKAXE));
+        helper.setBlock(BlockPos.ZERO, Blocks.DIAMOND_ORE);
+        helper.setBlock(new BlockPos(1, 0, 0), Blocks.DIAMOND_ORE);
+        helper.setBlock(new BlockPos(0, 0, 1), Blocks.DIAMOND_ORE);
+        var level = helper.getLevel();
+        BlockPos abs = helper.absolutePos(BlockPos.ZERO);
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.enabled.get() && config.blockDrops.get() && config.blockExperience.get(),
+                "the test assumes the block keys default on");
+
+        radialBreakerLevel = level;
+        radialBreakerPos = abs;
+        try {
+            if (!radialBreakerRegistered) {
+                MinecraftForge.EVENT_BUS.addListener(EventPriority.LOW, false,
+                        BlockEvent.BreakEvent.class, NEIGHBOR_BREAKER);
+                radialBreakerRegistered = true;
+            }
+            boolean broken = miner.gameMode.destroyBlock(abs);
+            TestSupport.check(broken, "the center ore must break");
+        } finally {
+            radialBreakerPos = null;
+            radialBreakerLevel = null;
+        }
+
+        TestSupport.check(helper.getBlockState(BlockPos.ZERO).is(Blocks.AIR),
+                "the center block must be gone");
+        TestSupport.check(helper.getBlockState(new BlockPos(1, 0, 0)).is(Blocks.AIR),
+                "the first radial neighbor must be gone");
+        TestSupport.check(helper.getBlockState(new BlockPos(0, 0, 1)).is(Blocks.AIR),
+                "the second radial neighbor must be gone");
+        TestSupport.check(TestSupport.countItem(miner, Items.DIAMOND) == 3,
+                "every radial break's drop must insert, none may reach the ground");
+        TestSupport.check(miner.totalExperience > 0, "the breaks' XP must be awarded directly");
+        TestSupport.check(TestSupport.entitiesNear(helper, ItemEntity.class).isEmpty(),
+                "no drop item entity may remain");
+        TestSupport.check(TestSupport.entitiesNear(helper, ExperienceOrb.class).isEmpty(),
+                "no experience orb may remain");
+
+        // The three breaks' Loot Journal toasts merge into one at the flush.
+        TestSupport.endServerTick(level.getServer());
+        List<InsertedPayload> toasts = TestSupport.drainInserted(miner);
+        TestSupport.check(toasts.size() == 1, "exactly one toast packet for the radial burst");
+        TestSupport.check(toasts.get(0).xp() > 0, "the toast must carry the mining experience");
         helper.succeed();
     }
 
