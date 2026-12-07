@@ -38,6 +38,15 @@ import org.bitwisemadness.quickloot.net.InsertNotifier;
  * doubles by construction. Baselines clear while toasts are gated off, so
  * re-enabling the config never toasts an accumulated backlog.</p>
  *
+ * <p>What a toast <em>says</em> comes from {@link InsertedCoins}: the exact
+ * stacks the wallet stage credited, in their own chains (issue #69) - the
+ * value delta only decides that a gain happened. Gains outside our insert
+ * funnel (Lightman's own divert, wallet-screen deposits, enchantments) keep
+ * the value-derived fallback in {@code coinStacksFor}, which is deliberately
+ * chain-agnostic. The ledger follows the baseline's discipline: it clears on
+ * re-baseline, logout and the config gate, so a recorded insert can never
+ * toast late.</p>
+ *
  * <p>Inactive entirely without Lightman's Currency: every entry point checks
  * {@code isLoaded} before any LC type can resolve.</p>
  */
@@ -60,10 +69,12 @@ public final class WalletCoinObserver {
         }
         if (!QuickLootConfig.SERVER.enabled.get() || !QuickLootConfig.SERVER.lootJournalNotify.get()) {
             // Gated: drop baselines so re-enabling starts fresh instead of
-            // toasting everything inserted while the switch was off.
+            // toasting everything inserted while the switch was off - and
+            // drop recorded inserts with them, for the same reason.
             if (!BASELINES.isEmpty()) {
                 BASELINES.clear();
             }
+            InsertedCoins.clearAll();
             return;
         }
         if (!ModList.get().isLoaded("lightmanscurrency")) {
@@ -80,22 +91,39 @@ public final class WalletCoinObserver {
     /** Drops the leaver's baseline so a rejoin re-baselines instead of guessing. */
     @SubscribeEvent
     public static void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
-        BASELINES.remove(event.getEntity().getUUID());
+        UUID player = event.getEntity().getUUID();
+        BASELINES.remove(player);
+        InsertedCoins.clear(player);
     }
 
     /**
      * The coin stacks that entered the player's wallet since the last capture,
      * ready for a pickup toast; empty on first sight, after any wallet change,
-     * or when nothing was gained. Production calls this from
-     * {@link #onServerTick}; GameTests call it synchronously around an insert.
+     * or when nothing was gained. A recorded insert (the wallet stage of
+     * {@link DropInserter}) toasts as exactly those stacks - its own chains,
+     * never the first coin slot's (issue #69); a gain our funnel did not
+     * record falls back to the value-derived stacks. Production calls this
+     * from {@link #onServerTick}; GameTests call it synchronously around an
+     * insert.
      */
     public static List<ItemStack> capture(ServerPlayer player) {
         ItemStack wallet = LightmansCurrencyIntegration.equippedWallet(player);
         long total = LightmansCurrencyIntegration.walletTotal(player);
-        Baseline previous = BASELINES.put(player.getUUID(), new Baseline(wallet, total));
-        if (previous != null && previous.wallet() == wallet && total > previous.total()) {
-            return LightmansCurrencyIntegration.coinStacksFor(player, total - previous.total());
+        UUID id = player.getUUID();
+        Baseline previous = BASELINES.put(id, new Baseline(wallet, total));
+        if (previous == null || previous.wallet() != wallet) {
+            // First sight or a wallet swap: re-baseline and never toast a
+            // backlog - recorded inserts from before the swap go with it.
+            InsertedCoins.clear(id);
+            return List.of();
         }
-        return List.of();
+        if (total <= previous.total()) {
+            return List.of();
+        }
+        List<ItemStack> recorded = InsertedCoins.drain(id);
+        if (!recorded.isEmpty()) {
+            return recorded;
+        }
+        return LightmansCurrencyIntegration.coinStacksFor(player, total - previous.total());
     }
 }

@@ -37,7 +37,10 @@ public final class DropInserter {
      * {@code coinsToWallet}), so the baseline below counts only what reaches
      * inventories - the routed portion is toasted by
      * {@link WalletCoinObserver}, never here, which keeps wallet toasts to
-     * exactly one sender.</p>
+     * exactly one sender. What the wallet stage actually takes is recorded in
+     * {@link InsertedCoins} so that toast names the entered stacks in their
+     * own chains instead of re-deriving a denomination from the wallet's
+     * first coin slot (issue #69).</p>
      *
      * <p>Backpack second (issue #7): before the inventory sees anything, the
      * stack runs through each carried backpack's pickup-response chain - the
@@ -59,7 +62,13 @@ public final class DropInserter {
         if (stack.isEmpty()) {
             return stack;
         }
+        ItemStack walletSource = stack.copy();
         stack = routeToWallet(player, stack);
+        int routed = walletSource.getCount() - stack.getCount();
+        if (routed > 0) {
+            walletSource.setCount(routed);
+            InsertedCoins.record(player.getUUID(), walletSource);
+        }
         if (stack.isEmpty()) {
             return ItemStack.EMPTY;
         }
