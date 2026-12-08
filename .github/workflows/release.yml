@@ -173,8 +173,8 @@ jobs:
           set -euo pipefail
 
           if [ -f .github/workflows/publish.yml ]; then
-            gh workflow run publish.yml
-            echo "Dispatched publish.yml."
+            gh workflow run publish.yml -f tag="$TAG"
+            echo "Dispatched publish.yml for $TAG."
           fi
           if [ -f .github/workflows/modrinth.yml ]; then
             gh workflow run modrinth.yml -f tag="$TAG"
