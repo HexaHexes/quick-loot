@@ -352,6 +352,75 @@ public final class LightmansCurrencyGameTests {
         helper.succeed();
     }
 
+    /**
+     * A recorded insert toasts in the coin's own chain (issue #69): with an
+     * older coin already sitting in the wallet's first slot, the toast must
+     * carry the stacks that actually entered the wallet - not the first
+     * slot's chain, which is what the value-derived fallback would name.
+     */
+    @GameTest(template = "empty")
+    public static void walletToastNamesTheEnteredChain(GameTestHelper helper) {
+        ServerPlayer player = TestSupport.join(helper, "wallet-chain");
+        var config = QuickLootConfig.SERVER;
+        TestSupport.check(config.coinsToWallet.get(),
+                "the test assumes coinsToWallet default on");
+
+        var wallet = new ItemStack(ModItems.WALLET_LEATHER.get());
+        TestSupport.check(
+                WalletItem.PickupCoin(wallet, new ItemStack(ModItems.COIN_COPPER.get(), 9))
+                        .isEmpty(),
+                "fixture: the preload copper lands in the wallet first");
+        WalletCapability.lazyGetWalletHandler(player).setWallet(wallet);
+        TestSupport.check(WalletCoinObserver.capture(player).isEmpty(),
+                "equipping a pre-loaded wallet re-baselines silently");
+
+        var entered = new ItemStack(ModItems.COIN_CHOCOLATE_COPPER.get(), 3);
+        long enteredValue = valueOf(entered);
+        var inserted = new ArrayList<ItemStack>();
+        var remainder = DropInserter.insert(player, entered, inserted);
+        TestSupport.check(remainder.isEmpty(), "the wallet must take the chocolate coin");
+        TestSupport.check(inserted.isEmpty(),
+                "the routed portion must not self-notify - the observer owns wallet toasts");
+
+        List<ItemStack> gained = WalletCoinObserver.capture(player);
+        TestSupport.check(!gained.isEmpty(), "the insert must produce a toast");
+        for (ItemStack stack : gained) {
+            TestSupport.check(stack.getItem() == ModItems.COIN_CHOCOLATE_COPPER.get(),
+                    "the toast must name the entered chain, found " + stack);
+        }
+        TestSupport.check(valueOf(gained) == enteredValue,
+                "the toast must report exactly the entered value");
+        TestSupport.check(TestSupport.countItem(player, ModItems.COIN_CHOCOLATE_COPPER.get()) == 0,
+                "the chocolate coins belong to the wallet, not the inventory");
+        helper.succeed();
+    }
+
+    /**
+     * Gains our funnel never recorded keep the value-derived fallback
+     * (issue #69): Lightman's own wallet mutations still toast, with the
+     * exact gained value - only the denomination stays chain-agnostic.
+     */
+    @GameTest(template = "empty")
+    public static void nonInsertGainKeepsValueFallback(GameTestHelper helper) {
+        ServerPlayer player = TestSupport.join(helper, "wallet-fallback");
+        WalletCapability.lazyGetWalletHandler(player).setWallet(new ItemStack(ModItems.WALLET_LEATHER.get()));
+        TestSupport.check(WalletCoinObserver.capture(player).isEmpty(),
+                "first sight only records a baseline");
+
+        ItemStack wallet = LightmansCurrencyIntegration.equippedWallet(player);
+        TestSupport.check(
+                WalletItem.PickupCoin(wallet, new ItemStack(ModItems.COIN_COPPER.get(), 2))
+                        .isEmpty(),
+                "fixture: an LC-side credit lands without our insert funnel");
+
+        List<ItemStack> gained = WalletCoinObserver.capture(player);
+        TestSupport.check(!gained.isEmpty(),
+                "a gain outside our funnel must still toast through the fallback");
+        TestSupport.check(valueOf(gained) == valueOf(new ItemStack(ModItems.COIN_COPPER.get(), 2)),
+                "the fallback toast must report the gained value");
+        helper.succeed();
+    }
+
     private static ItemEntity itemAt(ServerLevel level, BlockPos absolutePos, ItemStack stack) {
         Vec3 pos = Vec3.atBottomCenterOf(absolutePos);
         return new ItemEntity(level, pos.x, pos.y, pos.z, stack);

@@ -58,7 +58,7 @@ live server.
   `getInventoryForInputOutput()` overflow path is gone (it superseded #1's
   overflow clause). The `insertedOut` baseline is taken *after* the wallet
   stage: the routed portion is never self-notified - `WalletCoinObserver`
-  owns wallet toasts, which is what makes double-toasts impossible.
+  owns wallet toasts, which is what makes double-toasts impossible. The wallet stage records what it took in `InsertedCoins`, so that toast names the entered stacks in their own chains (issue #69).
 - **LC death coins are world entities** (issue #11): Lightman's Currency
   spawns mob coins on `LivingDeathEvent`, which fires *before* the drops
   event, so they are never in `event.getDrops()`. `DropEvents.collectFreshCoins`
@@ -70,7 +70,7 @@ live server.
   never slot-based — `WalletItem.PickupCoin` auto-exchanges and re-sorts slots.
   Baseline fingerprint is the equipped wallet's *identity* (`==`, never `equals` —
   deposits mutate in place). Baselines clear while toasts are gated, so re-enabling
-  never toasts a backlog. `coinStacksFor` reads the wallet's *data contents*
+  never toasts a backlog. The toast content comes from the `InsertedCoins` ledger - the exact stacks the wallet stage credited, drained once per gain (issue #69); the value delta only decides *whether* to toast, and gains outside our funnel (LC's divert, deposits, enchantments) keep `coinStacksFor` as the value-derived fallback, which reads the wallet's *data contents*
   (`WalletItem.getDataWrapper(...).getContents()`) — `WalletHelpers.getWalletContainer`
   is a one-slot container holding the wallet item itself, not its coins.
 - **Payload types**: build `CustomPacketPayload.Type` with
