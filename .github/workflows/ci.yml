@@ -170,6 +170,19 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.PACKAGE_READ_TOKEN || github.token }}
         run: |
           set +e
+          # The hang diagnostic: a healthy batch finishes inside ~2 minutes of
+          # job start, so a run still going at 4 minutes is wedged - dump every
+          # JVM's stack (the frozen server names its blocker) and stop the run
+          # instead of burning the 30-minute job timeout.
+          (
+            sleep 240
+            echo "=== WATCHDOG THREAD DUMP at 4m (the batch had not finished) ===" > thread-dump.log
+            for pid in $(pgrep java); do
+              echo "--- java pid $pid ---" >> thread-dump.log
+              jstack $pid >> thread-dump.log 2>&1
+            done
+            pkill -f runGameTestServer || true
+          ) &
           ./gradlew runGameTestServer --no-daemon 2>&1 | tee gametest.log
           echo "gradle exit code: $?" >> gametest.log
 
@@ -202,7 +215,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: gametest-log
-          path: gametest.log
+          path: |
+            gametest.log
+            thread-dump.log
           if-no-files-found: ignore
           retention-days: 7
 
